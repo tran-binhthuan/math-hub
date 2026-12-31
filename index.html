@@ -824,485 +824,13 @@
     };
 
     // =========================================================================
-    // 8. TẠO ĐỀ WORD / LATEX THÔNG MINH (XEM TRƯỚC KATEX, ẢNH, NHIỀU LỚP)
-    // =========================================================================
-    const WordExamParser = ({ exams, setExams, persistNow, showToast, onPublished }) => {
-      const [step, setStep] = useState(1);
-      const [title, setTitle] = useState('Kiểm tra Toán – 15 phút');
-      const [durationMin, setDurationMin] = useState(15);
-      const [targetClasses, setTargetClasses] = useState(['10A6']);
-      const [examRaw, setExamRaw] = useState(() => {
-        try { return localStorage.getItem('mh_draft_exam') || ''; } catch (e) { return ''; }
-      });
-      const [ansRaw, setAnsRaw] = useState(() => {
-        try { return localStorage.getItem('mh_draft_ans') || ''; } catch (e) { return ''; }
-      });
-      const [parsed, setParsed] = useState([]);
-      const [quickKey, setQuickKey] = useState('');
-      const [mathTypeWarning, setMathTypeWarning] = useState(false);
-
-      useEffect(() => {
-        try { localStorage.setItem('mh_draft_exam', examRaw); } catch (e) {}
-      }, [examRaw]);
-
-      useEffect(() => {
-        try { localStorage.setItem('mh_draft_ans', ansRaw); } catch (e) {}
-      }, [ansRaw]);
-
-      const handleDocx = async (e, target) => {
-        const file = e.target.files?.[0];
-        if (!file || !window.mammoth) return;
-        try {
-          const buf = await file.arrayBuffer();
-          const res = await window.mammoth.extractRawText({ arrayBuffer: buf });
-          const text = res.value || '';
-          if (target === 'exam') {
-            setExamRaw(text);
-            const hasLostFormula = /và\s*\.\s*|A\.\s*\.\s*B\.\s*\./i.test(text);
-            setMathTypeWarning(hasLostFormula);
-            showToast(hasLostFormula ? 'Cảnh báo: Phát hiện công thức MathType bị trống!' : 'Đã nạp nội dung file Word.');
-          } else {
-            setAnsRaw(text);
-            showToast('Đã nạp nội dung đáp án từ file Word.');
-          }
-        } catch (err) {
-          showToast('Không thể đọc file .docx này.', 'error');
-        }
-        e.target.value = '';
-      };
-
-      const handleCopyMathType = () => {
-        const converted = latexToMathTypeFormat(examRaw + (ansRaw ? '\n\n' + ansRaw : ''));
-        const ta = document.createElement('textarea');
-        ta.value = converted;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast('Đã copy chuẩn \\(...\\) cho MathType! Dán vào Word rồi nhấn Ctrl+A -> Alt+\\');
-      };
-
-      const handleAnalyze = () => {
-        const items = parseExamAndAnswers(examRaw, ansRaw);
-        if (items.length === 0) return showToast('Vui lòng nhập hoặc tải lên đề kiểm tra!', 'error');
-        setParsed(items);
-        setStep(2);
-        showToast(`Đã tách thành công ${items.length} câu hỏi!`);
-      };
-
-      const applyQuickAnswerKey = () => {
-        const cleaned = quickKey.trim().toUpperCase();
-        if (!cleaned) return;
-        const pairs = [...cleaned.matchAll(/(\d{1,3})\s*[:.\-]?\s*([ABCD])/g)];
-        setParsed(prev => {
-          const next = [...prev];
-          if (pairs.length > 0) {
-            pairs.forEach(m => {
-              const i = Number(m[1]) - 1;
-              if (next[i]) next[i] = { ...next[i], correct: m[2] };
-            });
-          } else {
-            const letters = cleaned.match(/[ABCD]/g) || [];
-            letters.forEach((l, i) => {
-              if (next[i]) next[i] = { ...next[i], correct: l };
-            });
-          }
-          return next;
-        });
-        showToast('Đã áp dụng bảng đáp án nhanh!');
-      };
-
-      const toggleClass = (cls) => {
-        setTargetClasses(prev => prev.includes(cls) ? prev.filter(c => c !== cls) : [...prev, cls]);
-      };
-
-      const handleImageUpload = (idx, file) => {
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          setParsed(prev => prev.map((x, i) => i === idx ? { ...x, imageUrl: ev.target.result } : x));
-        };
-        reader.readAsDataURL(file);
-      };
-
-      const handlePublish = () => {
-        if (!title.trim()) return showToast('Vui lòng nhập tiêu đề đề kiểm tra!', 'error');
-        if (targetClasses.length === 0) return showToast('Vui lòng chọn ít nhất 1 lớp!', 'error');
-        const newExam = {
-          id: 'exam-' + Date.now(),
-          title: title.trim(),
-          durationMin: Number(durationMin) || 15,
-          targetClasses,
-          createdAt: new Date().toISOString(),
-          questions: parsed
-        };
-        const next = [newExam, ...exams];
-        setExams(next);
-        persistNow({ exams: next });
-        showToast(`Đã xuất bản đề "${newExam.title}" cho ${targetClasses.join(', ')}!`);
-        setStep(1);
-        if (onPublished) onPublished();
-      };
-
-      return (
-        <div className="space-y-4">
-          {/* Steps header */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button onClick={() => setStep(1)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${step === 1 ? 'bg-primary-600 text-white' : 'bg-slate-100 text-slate-600'}`}>
-                Bước 1: Nhập đề & đáp án
-              </button>
-              <span className="text-slate-300">→</span>
-              <button onClick={() => parsed.length > 0 && setStep(2)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${step === 2 ? 'bg-primary-600 text-white' : 'bg-slate-100 text-slate-600'}`}>
-                Bước 2: Kiểm duyệt, Chèn ảnh & Xuất bản
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button onClick={() => setExamRaw(normalizeLatexText(examRaw))} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold border border-primary-100">
-                ✨ Chuẩn hóa LaTeX
-              </button>
-              <button onClick={handleCopyMathType} className="px-3 py-1.5 rounded-xl bg-tealbrand-50 text-tealbrand-700 text-xs font-bold border border-tealbrand-100">
-                🔄 Copy chuẩn MathType
-              </button>
-            </div>
-          </div>
-
-          {mathTypeWarning && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
-              <b>Lưu ý MathType:</b> File Word vừa tải chứa đối tượng ảnh công thức MathType nên trình duyệt bỏ qua. Hãy mở file trên Word → <b>Ctrl+A</b> → <b>MathType → Convert Equations (LaTeX)</b> rồi dán trực tiếp vào ô bên dưới.
-            </div>
-          )}
-
-          {step === 1 && (
-            <div className="grid lg:grid-cols-2 gap-4">
-              {/* Đề kiểm tra */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-slate-900 text-sm">1. Đề kiểm tra</h3>
-                  <label className="px-3 py-1.5 rounded-xl bg-primary-600 text-white text-xs font-bold cursor-pointer">
-                    ↑ Chọn file .docx
-                    <input type="file" accept=".docx" className="hidden" onChange={e => handleDocx(e, 'exam')} />
-                  </label>
-                </div>
-                <textarea
-                  value={examRaw}
-                  onChange={e => setExamRaw(e.target.value)}
-                  spellCheck={false}
-                  rows={8}
-                  placeholder="Dán nội dung đề có công thức $...$ hoặc \(...\) vào đây..."
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs font-mono outline-none focus:border-primary-500"
-                />
-                {examRaw && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 max-h-56 overflow-y-auto">
-                    <div className="text-[10px] font-bold uppercase text-primary-700 mb-1">Xem trước công thức KaTeX trực tiếp:</div>
-                    <MathText text={examRaw} className="text-xs leading-relaxed" />
-                  </div>
-                )}
-              </div>
-
-              {/* Đáp án & Lời giải */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-slate-900 text-sm">2. Đáp án & Hướng dẫn giải</h3>
-                  <label className="px-3 py-1.5 rounded-xl bg-tealbrand-600 text-white text-xs font-bold cursor-pointer">
-                    ↑ Chọn file .docx
-                    <input type="file" accept=".docx" className="hidden" onChange={e => handleDocx(e, 'ans')} />
-                  </label>
-                </div>
-                <textarea
-                  value={ansRaw}
-                  onChange={e => setAnsRaw(e.target.value)}
-                  spellCheck={false}
-                  rows={8}
-                  placeholder={'Câu 1: B\nLời giải: Vì $A \\cap B = \\{3; 4\\}$...'}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs font-mono outline-none focus:border-tealbrand-500"
-                />
-                {ansRaw && (
-                  <div className="p-3 rounded-xl bg-tealbrand-50/60 border border-tealbrand-100 max-h-56 overflow-y-auto">
-                    <div className="text-[10px] font-bold uppercase text-tealbrand-700 mb-1">Xem trước đáp án & lời giải:</div>
-                    <MathText text={ansRaw} className="text-xs leading-relaxed" />
-                  </div>
-                )}
-              </div>
-
-              <div className="lg:col-span-2 flex justify-end">
-                <button onClick={handleAnalyze} className="px-6 py-3 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-sm shadow-lg">
-                  Phân tích đề & Xem trước KaTeX →
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 2 && (
-            <div className="space-y-4">
-              {/* Cấu hình chung đề */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Tên bài kiểm tra</label>
-                    <input value={title} onChange={e => setTitle(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-primary-500" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Thời gian (phút)</label>
-                    <input type="number" min="1" value={durationMin} onChange={e => setDurationMin(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-primary-500" />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                    <label className="text-xs font-bold text-slate-700">Giao cho các lớp:</label>
-                    <div className="flex gap-1">
-                      <button type="button" onClick={() => setTargetClasses(CLASSES.filter(c => c.startsWith('10')))} className="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-bold">Cả Khối 10</button>
-                      <button type="button" onClick={() => setTargetClasses(CLASSES.filter(c => c.startsWith('11')))} className="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-bold">Cả Khối 11</button>
-                      <button type="button" onClick={() => setTargetClasses([...CLASSES])} className="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-bold">Tất cả</button>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {CLASSES.map(c => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => toggleClass(c)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${targetClasses.includes(c) ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-slate-600 border-slate-200'}`}
-                      >
-                        {c}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-100">
-                  <input value={quickKey} onChange={e => setQuickKey(e.target.value)} placeholder="Nhập đáp án nhanh (vd: 1A 2B 3C 4D)" className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs outline-none" />
-                  <button type="button" onClick={applyQuickAnswerKey} className="px-3 py-1.5 rounded-xl bg-tealbrand-600 text-white text-xs font-bold">Áp dụng đáp án nhanh</button>
-                </div>
-              </div>
-
-              {/* Danh sách câu hỏi */}
-              <div className="space-y-3">
-                {parsed.map((q, idx) => (
-                  <div key={q.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="font-bold text-primary-700 text-sm">Câu {idx + 1}:</div>
-                      <label className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer">
-                        🖼 Chèn ảnh
-                        <input type="file" accept="image/*" className="hidden" onChange={e => handleImageUpload(idx, e.target.files?.[0])} />
-                      </label>
-                    </div>
-                    <MathText text={q.text} className="text-sm text-slate-800 block" />
-                    <QuestionImage q={q} />
-
-                    {q.imageUrl && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-50 p-2 rounded-xl border border-slate-200">
-                        <select value={q.imageAlign} onChange={e => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, imageAlign: e.target.value } : x))} className="px-2 py-1 rounded border bg-white">
-                          <option value="left">Căn trái</option>
-                          <option value="center">Căn giữa</option>
-                          <option value="right">Căn phải</option>
-                        </select>
-                        <select value={q.imageWidth} onChange={e => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, imageWidth: Number(e.target.value) } : x))} className="px-2 py-1 rounded border bg-white">
-                          <option value={35}>35%</option>
-                          <option value={60}>60%</option>
-                          <option value={85}>85%</option>
-                          <option value={100}>100%</option>
-                        </select>
-                        <input value={q.imageCaption} onChange={e => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, imageCaption: e.target.value } : x))} placeholder="Chú thích ảnh..." className="flex-1 px-2 py-1 rounded border bg-white" />
-                        <button type="button" onClick={() => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, imageUrl: '' } : x))} className="text-rose-600 font-bold">Xóa ảnh</button>
-                      </div>
-                    )}
-
-                    {q.type === 'mcq' && (
-                      <div className="grid sm:grid-cols-2 gap-1.5 text-xs">
-                        {q.options?.map((o, oi) => {
-                          const letter = ['A', 'B', 'C', 'D'][oi];
-                          const isCorrect = q.correct === letter;
-                          return (
-                            <button
-                              key={oi}
-                              type="button"
-                              onClick={() => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, correct: letter } : x))}
-                              className={`text-left px-3 py-2 rounded-xl border transition ${isCorrect ? 'bg-tealbrand-50 border-tealbrand-500 text-tealbrand-900 font-semibold' : 'bg-slate-50 border-slate-200'}`}
-                            >
-                              <MathText text={o} />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Chỉnh sửa trực tiếp lời giải chi tiết từng câu */}
-                    <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100 text-xs text-slate-700 space-y-1.5">
-                      <label className="font-bold text-primary-700 block">Lời giải chi tiết (có thể chỉnh sửa trực tiếp):</label>
-                      <textarea
-                        value={q.solution || ''}
-                        onChange={e => setParsed(prev => prev.map((x, i) => i === idx ? { ...x, solution: e.target.value } : x))}
-                        rows={2}
-                        placeholder="Nhập lời giải chi tiết kèm công thức $...$ cho câu này..."
-                        className="w-full p-2 rounded-lg border border-blue-200 bg-white text-xs focus:border-primary-500 outline-none"
-                      />
-                      {q.solution && (
-                        <div className="pt-1 text-slate-800">
-                          <span className="text-[10px] font-bold uppercase text-primary-600 mr-1">Xem trước:</span>
-                          <MathText text={q.solution} />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex justify-between pt-2">
-                <button onClick={() => setStep(1)} className="px-4 py-2.5 rounded-xl bg-slate-200 text-slate-700 font-bold text-sm">← Quay lại</button>
-                <button onClick={handlePublish} className="px-6 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white font-bold text-sm shadow-lg">✓ Xuất bản bài kiểm tra</button>
-              </div>
-            </div>
-          )}
-        </div>
-      );
-    };
-
-    // =========================================================================
-    // 9. LÀM BÀI KIỂM TRA & XEM LẠI BÀI ĐÃ NỘP
-    // =========================================================================
-    const ExamTaker = ({ exam, user, reviewSubmission, onSubmit, onExit }) => {
-      const [answers, setAnswers] = useState(reviewSubmission ? reviewSubmission.answers || {} : {});
-      const [secondsLeft, setSecondsLeft] = useState((exam.durationMin || 15) * 60);
-      const startRef = useRef(Date.now());
-      const isReview = Boolean(reviewSubmission);
-
-      useEffect(() => {
-        if (isReview) return;
-        const t = setInterval(() => {
-          setSecondsLeft(prev => {
-            if (prev <= 1) {
-              clearInterval(t);
-              handleFinish();
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
-        return () => clearInterval(t);
-      }, [isReview]);
-
-      const handleFinish = () => {
-        if (isReview) return;
-        const total = exam.questions.length || 1;
-        let correctCount = 0;
-        exam.questions.forEach(q => {
-          const picked = String(answers[q.id] || '').trim().toUpperCase();
-          if (picked && picked === String(q.correct || '').trim().toUpperCase()) correctCount++;
-        });
-        const score = Number(((correctCount / total) * 10).toFixed(2));
-        const durationSec = Math.max(1, Math.round((Date.now() - startRef.current) / 1000));
-        onSubmit({
-          id: 'sub-' + Date.now(),
-          examId: exam.id,
-          examTitle: exam.title,
-          sbd: user.sbd,
-          studentName: user.name,
-          className: user.className,
-          score,
-          correctCount,
-          total,
-          durationSec,
-          answers,
-          submittedAt: new Date().toISOString()
-        });
-      };
-
-      return (
-        <div className="space-y-4">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2 sticky top-2 z-10">
-            <div>
-              <h2 className="font-bold text-slate-900 text-sm sm:text-base">{exam.title}</h2>
-              <div className="text-xs text-slate-500">
-                {isReview
-                  ? `Chế độ xem lại • Điểm: ${reviewSubmission.score}/10 (${reviewSubmission.correctCount}/${reviewSubmission.total} câu đúng) • Thời gian: ${formatDuration(reviewSubmission.durationSec)}`
-                  : `Học sinh: ${user.name} (${user.className})`}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {!isReview && (
-                <span className={`px-3 py-1.5 rounded-xl font-mono font-bold text-sm ${secondsLeft < 60 ? 'bg-rose-100 text-rose-700' : 'bg-primary-50 text-primary-700'}`}>
-                  ⏱ {formatDuration(secondsLeft)}
-                </span>
-              )}
-              <button onClick={onExit} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
-                ← Đóng
-              </button>
-              {!isReview && (
-                <button onClick={handleFinish} className="px-4 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold shadow">
-                  Nộp bài
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            {exam.questions.map((q, idx) => {
-              const userPick = answers[q.id] || '';
-              return (
-                <div key={q.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2.5">
-                  <div className="font-bold text-primary-700 text-sm">Câu {idx + 1}:</div>
-                  <MathText text={q.text} className="text-sm text-slate-800 block" />
-                  <QuestionImage q={q} />
-
-                  {q.type === 'mcq' ? (
-                    <div className="grid sm:grid-cols-2 gap-2">
-                      {q.options?.map((opt, oi) => {
-                        const letter = ['A', 'B', 'C', 'D'][oi];
-                        const isPicked = userPick === letter;
-                        const isRight = q.correct === letter;
-                        let style = 'bg-slate-50 border-slate-200 hover:border-primary-400';
-                        if (isReview) {
-                          if (isRight) style = 'bg-tealbrand-50 border-tealbrand-500 text-tealbrand-900 font-bold';
-                          else if (isPicked && !isRight) style = 'bg-rose-50 border-rose-400 text-rose-800';
-                        } else if (isPicked) {
-                          style = 'bg-primary-50 border-primary-600 text-primary-900 font-bold';
-                        }
-                        return (
-                          <button
-                            key={oi}
-                            type="button"
-                            disabled={isReview}
-                            onClick={() => setAnswers(prev => ({ ...prev, [q.id]: letter }))}
-                            className={`text-left px-3 py-2.5 rounded-xl border text-xs transition ${style}`}
-                          >
-                            <MathText text={opt} />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <input
-                      disabled={isReview}
-                      value={userPick}
-                      onChange={e => setAnswers(prev => ({ ...prev, [q.id]: e.target.value }))}
-                      placeholder="Nhập câu trả lời..."
-                      className="w-full sm:w-64 px-3 py-2 rounded-xl border border-slate-200 text-xs"
-                    />
-                  )}
-
-                  {isReview && (
-                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-xs space-y-1">
-                      <div className="font-bold text-primary-800">Đáp án đúng: {q.correct}</div>
-                      {q.solution && <MathText text={`Lời giải: ${q.solution}`} className="text-slate-700 block" />}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      );
-    };
-
-    // =========================================================================
-    // 10. DANH SÁCH ĐỀ KIỂM TRA & THỐNG KÊ BÀI NỘP (CSV)
+    // 10. DANH SÁCH ĐỀ KIỂM TRA & THỐNG KÊ BÀI NỘP (CSV) + SỬA ĐỀ
     // =========================================================================
     const ExamListView = ({ user, exams, setExams, submissions, setSubmissions, persistNow, showToast }) => {
       const [activeExam, setActiveExam] = useState(null);
       const [reviewSub, setReviewSub] = useState(null);
       const [selectedStatsExam, setSelectedStatsExam] = useState(null);
+      const [editingExam, setEditingExam] = useState(null);
 
       const visibleExams = user.role === 'teacher'
         ? exams
@@ -1313,6 +841,15 @@
         setExams(next);
         persistNow({ exams: next });
         showToast('Đã xóa đề kiểm tra.');
+      };
+
+      const handleSaveEditedExam = () => {
+        if (!editingExam) return;
+        const next = exams.map(ex => ex.id === editingExam.id ? editingExam : ex);
+        setExams(next);
+        persistNow({ exams: next });
+        setEditingExam(null);
+        showToast('Đã lưu cập nhật đề kiểm tra & đồng bộ!');
       };
 
       const handleExportStats = (exam) => {
@@ -1326,6 +863,103 @@
         exportToCSV(`ThongKe_${exam.title.replace(/\s+/g, '_')}.csv`, rows);
         showToast('Đã xuất thống kê CSV!');
       };
+
+      if (editingExam && user.role === 'teacher') {
+        return (
+          <div className="space-y-4">
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2 sticky top-2 z-10">
+              <h2 className="font-bold text-slate-900 text-sm">✏️ Chỉnh sửa đề kiểm tra</h2>
+              <div className="flex gap-2">
+                <button onClick={() => setEditingExam(null)} className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Hủy</button>
+                <button onClick={handleSaveEditedExam} className="px-4 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold shadow">💾 Lưu cập nhật đề</button>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm grid sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold text-slate-700 block mb-1">Tên bài kiểm tra</label>
+                <input
+                  value={editingExam.title}
+                  onChange={e => setEditingExam(prev => ({ ...prev, title: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-primary-500"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">Thời gian (phút)</label>
+                <input
+                  type="number" min="1"
+                  value={editingExam.durationMin}
+                  onChange={e => setEditingExam(prev => ({ ...prev, durationMin: Number(e.target.value) || 15 }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-primary-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {editingExam.questions.map((q, idx) => (
+                <div key={q.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2.5">
+                  <div className="font-bold text-primary-700 text-sm">Câu {idx + 1}:</div>
+                  <textarea
+                    value={q.text}
+                    onChange={e => setEditingExam(prev => ({
+                      ...prev,
+                      questions: prev.questions.map((x, i) => i === idx ? { ...x, text: e.target.value } : x)
+                    }))}
+                    rows={2}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none focus:border-primary-500"
+                  />
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-100 text-xs">
+                    <MathText text={q.text} />
+                  </div>
+                  {q.type === 'mcq' && (
+                    <div className="grid sm:grid-cols-2 gap-1.5 text-xs">
+                      {q.options?.map((o, oi) => {
+                        const letter = ['A', 'B', 'C', 'D'][oi];
+                        const isCorrect = q.correct === letter;
+                        return (
+                          <div key={oi} className={`flex items-center gap-1.5 p-2 rounded-xl border ${isCorrect ? 'bg-tealbrand-50 border-tealbrand-500' : 'bg-white border-slate-200'}`}>
+                            <button
+                              type="button"
+                              onClick={() => setEditingExam(prev => ({
+                                ...prev,
+                                questions: prev.questions.map((x, i) => i === idx ? { ...x, correct: letter } : x)
+                              }))}
+                              className={`px-2 py-0.5 rounded font-bold text-[11px] ${isCorrect ? 'bg-tealbrand-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                            >
+                              {letter}
+                            </button>
+                            <input
+                              value={o}
+                              onChange={e => setEditingExam(prev => ({
+                                ...prev,
+                                questions: prev.questions.map((x, i) => i === idx ? {
+                                  ...x,
+                                  options: x.options.map((opt, optI) => optI === oi ? e.target.value : opt)
+                                } : x)
+                              }))}
+                              className="flex-1 text-xs outline-none bg-transparent"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <textarea
+                    value={q.solution || ''}
+                    onChange={e => setEditingExam(prev => ({
+                      ...prev,
+                      questions: prev.questions.map((x, i) => i === idx ? { ...x, solution: e.target.value } : x)
+                    }))}
+                    rows={2}
+                    placeholder="Lời giải chi tiết..."
+                    className="w-full p-2 rounded-xl border border-blue-200 bg-blue-50/40 text-xs outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
 
       if (activeExam) {
         return (
@@ -1385,7 +1019,10 @@
                       )
                     ) : (
                       <>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button onClick={() => setEditingExam(JSON.parse(JSON.stringify(ex)))} className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 text-xs font-bold">
+                            ✏️ Sửa đề
+                          </button>
                           <button onClick={() => setSelectedStatsExam(selectedStatsExam?.id === ex.id ? null : ex)} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold">
                             📊 Thống kê ({subCount})
                           </button>
@@ -1450,95 +1087,7 @@
     };
 
     // =========================================================================
-    // 11. BẢNG XẾP HẠNG (TUẦN / THÁNG – LỚP / KHỐI)
-    // =========================================================================
-    const LeaderboardView = ({ submissions }) => {
-      const [period, setPeriod] = useState('all');
-      const [scope, setScope] = useState('ALL');
-
-      const ranked = useMemo(() => {
-        const now = Date.now();
-        const filtered = submissions.filter(s => {
-          const t = new Date(s.submittedAt).getTime();
-          if (period === 'week' && now - t > 7 * 86400000) return false;
-          if (period === 'month' && now - t > 30 * 86400000) return false;
-          if (scope === 'K10') return s.className?.startsWith('10');
-          if (scope === 'K11') return s.className?.startsWith('11');
-          if (scope === 'K12') return s.className?.startsWith('12');
-          if (scope !== 'ALL') return s.className === scope;
-          return true;
-        });
-
-        const byStudent = {};
-        filtered.forEach(s => {
-          if (!byStudent[s.sbd]) {
-            byStudent[s.sbd] = { sbd: s.sbd, name: s.studentName, className: s.className, totalScore: 0, count: 0, totalTime: 0 };
-          }
-          byStudent[s.sbd].totalScore += s.score;
-          byStudent[s.sbd].totalTime += s.durationSec;
-          byStudent[s.sbd].count += 1;
-        });
-
-        return Object.values(byStudent)
-          .map(x => ({ ...x, avgScore: Number((x.totalScore / x.count).toFixed(2)), avgTime: Math.round(x.totalTime / x.count) }))
-          .sort((a, b) => b.avgScore - a.avgScore || a.avgTime - b.avgTime);
-      }, [submissions, period, scope]);
-
-      return (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-slate-900 text-sm">🏆 Bảng xếp hạng</h2>
-            <div className="flex flex-wrap gap-2">
-              <select value={period} onChange={e => setPeriod(e.target.value)} className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white">
-                <option value="all">Tất cả thời gian</option>
-                <option value="week">Theo tuần (7 ngày)</option>
-                <option value="month">Theo tháng (30 ngày)</option>
-              </select>
-              <select value={scope} onChange={e => setScope(e.target.value)} className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white">
-                <option value="ALL">Toàn trường</option>
-                <option value="K10">Khối 10</option>
-                <option value="K11">Khối 11</option>
-                <option value="K12">Khối 12</option>
-                {CLASSES.map(c => <option key={c} value={c}>Lớp {c}</option>)}
-              </select>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="p-3">Hạng</th>
-                  <th className="p-3">Học sinh</th>
-                  <th className="p-3">Lớp</th>
-                  <th className="p-3">Số bài</th>
-                  <th className="p-3">Điểm TB</th>
-                  <th className="p-3">TG trung bình</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {ranked.map((r, i) => (
-                  <tr key={r.sbd}>
-                    <td className="p-3 font-extrabold text-primary-700">{i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`}</td>
-                    <td className="p-3 font-semibold text-slate-800">{r.name} <span className="text-slate-400">({r.sbd})</span></td>
-                    <td className="p-3">{r.className}</td>
-                    <td className="p-3">{r.count}</td>
-                    <td className="p-3 font-bold text-tealbrand-700">{r.avgScore}</td>
-                    <td className="p-3 font-mono">{formatDuration(r.avgTime)}</td>
-                  </tr>
-                ))}
-                {ranked.length === 0 && (
-                  <tr><td colSpan={6} className="p-8 text-center text-slate-400">Chưa có dữ liệu xếp hạng.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      );
-    };
-
-    // =========================================================================
-    // 12. GÓC HỌC TẬP (GV ĐĂNG WORD/PDF – HS CHỈ TẢI PDF)
+    // 12. GÓC HỌC TẬP (GV ĐĂNG WORD/PDF HOẶC LINK DRIVE – XEM & TẢI PDF)
     // =========================================================================
     const StudyHub = ({ user, materials, setMaterials, persistNow, showToast }) => {
       const [title, setTitle] = useState('');
@@ -1546,6 +1095,8 @@
       const [contentText, setContentText] = useState('');
       const [fileType, setFileType] = useState('PDF');
       const [fileUrl, setFileUrl] = useState('');
+      const [externalLink, setExternalLink] = useState('');
+      const [previewMat, setPreviewMat] = useState(null);
 
       const handleFile = (e) => {
         const file = e.target.files?.[0];
@@ -1554,8 +1105,11 @@
         setFileType(isPdf ? 'PDF' : 'WORD');
         if (!title) setTitle(file.name.replace(/\.(pdf|docx|doc)$/i, ''));
         if (isPdf) {
+          if (file.size > 700 * 1024) {
+            showToast('File PDF hơi lớn (>700KB). Nên dán link Google Drive để đồng bộ mượt trên mọi điện thoại!', 'error');
+          }
           const reader = new FileReader();
-          reader.onload = (ev) => setFileUrl(ev.target.result);
+          reader.onload = (ev) => { setFileUrl(ev.target.result); showToast('Đã nạp file PDF thành công!'); };
           reader.readAsDataURL(file);
         } else if (window.mammoth) {
           file.arrayBuffer().then(buf => window.mammoth.extractRawText({ arrayBuffer: buf })).then(res => {
@@ -1574,16 +1128,21 @@
           grade,
           type: fileType,
           contentText,
-          fileUrl,
+          fileUrl: externalLink.trim() || fileUrl,
+          isExternal: Boolean(externalLink.trim()),
           uploadedAt: new Date().toISOString()
         }, ...materials];
         setMaterials(next);
         persistNow({ materials: next });
-        setTitle(''); setContentText(''); setFileUrl('');
+        setTitle(''); setContentText(''); setFileUrl(''); setExternalLink('');
         showToast('Đã đăng tài liệu học tập!');
       };
 
       const handleDownloadPDF = (mat) => {
+        if (mat.isExternal && mat.fileUrl) {
+          window.open(mat.fileUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
         if (mat.fileUrl && mat.type === 'PDF') {
           const a = document.createElement('a');
           a.href = mat.fileUrl;
@@ -1605,7 +1164,7 @@
         <div className="space-y-4">
           {user.role === 'teacher' && (
             <form onSubmit={handleAdd} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-              <h2 className="font-bold text-slate-900 text-sm">📚 Đăng tài liệu học tập mới (Word / PDF)</h2>
+              <h2 className="font-bold text-slate-900 text-sm">📚 Không gian lưu trữ & đăng tài liệu (Word / PDF / Link Drive)</h2>
               <div className="grid sm:grid-cols-3 gap-2">
                 <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Tên tài liệu..." className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none" />
                 <select value={grade} onChange={e => setGrade(e.target.value)} className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white">
@@ -1614,6 +1173,7 @@
                   <option>Khối 12</option>
                 </select>
               </div>
+              <input value={externalLink} onChange={e => setExternalLink(e.target.value)} placeholder="Dán link Google Drive / link PDF trực tiếp (tùy chọn cho file nặng)..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none" />
               <textarea value={contentText} onChange={e => setContentText(e.target.value)} rows={2} placeholder="Mô tả hoặc nội dung tóm tắt tài liệu..." className="w-full p-2.5 rounded-xl border border-slate-200 text-xs outline-none" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer">
@@ -1625,21 +1185,42 @@
             </form>
           )}
 
+          {previewMat && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-3 border-b border-slate-100 flex items-center justify-between">
+                <span className="font-bold text-slate-900 text-xs">👁 Xem trước: {previewMat.title}</span>
+                <button onClick={() => setPreviewMat(null)} className="text-xs text-rose-600 font-bold">Đóng</button>
+              </div>
+              {previewMat.fileUrl && previewMat.type === 'PDF' && !previewMat.isExternal ? (
+                <iframe src={previewMat.fileUrl} className="w-full h-[500px] border-0" title={previewMat.title}></iframe>
+              ) : (
+                <div className="p-4 text-xs text-slate-700 whitespace-pre-line">
+                  <MathText text={previewMat.contentText || 'Tài liệu được lưu qua liên kết ngoài. Bấm Tải về / Mở PDF để xem.'} />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid md:grid-cols-2 gap-4">
             {materials.map(m => (
               <div key={m.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-1.5 mb-1.5">
                     <span className="px-2 py-0.5 rounded-full bg-primary-50 text-primary-700 text-[10px] font-bold">{m.grade}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">Xuất PDF</span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">{m.isExternal ? 'Link Drive/PDF' : 'Xuất PDF'}</span>
                   </div>
                   <h3 className="font-bold text-slate-900 text-sm">{m.title}</h3>
                   <p className="text-xs text-slate-500 mt-1 line-clamp-2">{m.contentText}</p>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <button onClick={() => handleDownloadPDF(m)} className="px-3.5 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold">
-                    📥 Tải về (PDF)
-                  </button>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex gap-1.5">
+                    <button onClick={() => setPreviewMat(m)} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold">
+                      👁 Xem PDF
+                    </button>
+                    <button onClick={() => handleDownloadPDF(m)} className="px-3 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold">
+                      📥 Tải về (PDF)
+                    </button>
+                  </div>
                   {user.role === 'teacher' && (
                     <button onClick={() => {
                       const next = materials.filter(x => x.id !== m.id);
@@ -1962,7 +1543,12 @@
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-primary-600 to-tealbrand-500 text-white font-extrabold flex items-center justify-center shadow">∑</div>
                 <div>
                   <div className="font-extrabold text-slate-900 text-sm leading-tight">MATH HUB</div>
-                  <div className="text-[11px] text-slate-500">{user.role === 'teacher' ? TEACHER_INFO.name : `${user.name} • Lớp ${user.className}`}</div>
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                    <span>{user.role === 'teacher' ? TEACHER_INFO.name : `${user.name} • Lớp ${user.className}`}</span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${cloudReady ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                      {cloudReady ? '🟢 Đã đồng bộ đám mây' : '⚪ Lưu cục bộ'}
+                    </span>
+                  </div>
                 </div>
               </div>
               <button onClick={handleLogout} className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-bold transition">
