@@ -125,8 +125,7 @@
     // =========================================================================
     const TEACHER_INFO = {
       name: 'Thầy Trần Bình Thuận',
-      school: 'MATH HUB – Học Toán Thông Minh',
-      defaultEmail: 'tranbinhthuan@gmail.com'
+      school: 'MATH HUB – Học Toán Thông Minh'
     };
 
     const DEFAULT_PASSWORD = 'thuan2026';
@@ -194,7 +193,6 @@
       exams: 'mh_exams',
       submissions: 'mh_submissions',
       materials: 'mh_materials',
-      teacherEmail: 'mh_teacherEmail',
       teacherPassword: 'mh_teacherPassword',
       user: 'mh_user',
       draftExam: 'mh_draft_exam',
@@ -310,12 +308,183 @@
     };
 
     // =========================================================================
-    // 5. MÀN HÌNH ĐĂNG NHẬP (2 LUỒNG: HỌC SINH BẰNG SBD & GIÁO VIÊN BẰNG EMAIL)
+    // 3. TIỆN ÍCH CHUẨN HÓA LATEX / MATHTYPE & PHÂN TÍCH ĐỀ
     // =========================================================================
-    const LoginScreen = ({ students, teacherEmail, teacherPassword, onLogin, showToast }) => {
+    const normalizeLatexText = (input = '') => {
+      return String(input)
+        .replace(/\r\n/g, '\n')
+        .replace(/\u00a0/g, ' ')
+        .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$')
+        .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
+        .replace(/−/g, '-')
+        .replace(/×/g, '\\times ')
+        .replace(/≤/g, '\\le ')
+        .replace(/≥/g, '\\ge ')
+        .replace(/≠/g, '\\ne ')
+        .replace(/⇒/g, '\\Rightarrow ')
+        .replace(/⇔/g, '\\Leftrightarrow ')
+        .replace(/π/g, '\\pi ');
+    };
+
+    const latexToMathTypeFormat = (input = '') => {
+      return String(input)
+        .replace(/\$\$([\s\S]*?)\$\$/g, '\\[$1\\]')
+        .replace(/\$([^$]+)\$/g, '\\($1\\)');
+    };
+
+    const parseExamAndAnswers = (examRaw = '', ansRaw = '') => {
+      const cleanExam = normalizeLatexText(examRaw).replace(/\*\*/g, '').trim();
+      const cleanAns = normalizeLatexText(ansRaw).replace(/\*\*/g, '').trim();
+      if (!cleanExam) return [];
+
+      const ansMap = {};
+      if (cleanAns) {
+        const compactMatches = [...cleanAns.matchAll(/(?:^|\s)(\d{1,3})\s*[:.\-]?\s*([ABCD])(?=\s|$|,|;)/gi)];
+        compactMatches.forEach(m => {
+          ansMap[Number(m[1])] = { correct: m[2].toUpperCase(), solution: '' };
+        });
+
+        let blocks = cleanAns.split(/(?=(?:^|\n)\s*(?:Câu|Bài)\s*\d+\s*[:.)\-]?)/i).filter(b => b.trim());
+        if (blocks.length <= 1) {
+          blocks = cleanAns.split(/(?=(?:^|\n)\s*\d{1,3}\s*[:.)\-]\s+)/).filter(b => b.trim());
+        }
+        blocks.forEach(b => {
+          const head = b.match(/^\s*(?:(?:Câu|Bài)\s*(\d+)|(\d{1,3}))\s*[:.)\-]?\s*([\s\S]*)/i);
+          if (!head) return;
+          const num = Number(head[1] || head[2]);
+          const body = (head[3] || '').trim();
+          const ansMatch = body.match(/^(?:Đáp\s*án\s*[:\-]?\s*)?([ABCD])\b/i);
+          const solMatch = body.match(/(?:Lời\s*giải|Hướng\s*dẫn\s*giải|Hướng\s*dẫn|Giải\s*thích|HD|Giải)\s*[:\-]\s*([\s\S]*)/i);
+          let fallbackSol = '';
+          if (!solMatch && body.length > 3) {
+            fallbackSol = body.replace(/^(?:Đáp\s*án\s*[:\-]?\s*)?[ABCD]\b\s*[:.\-\n]?\s*/i, '').trim();
+          }
+          ansMap[num] = {
+            correct: ansMatch ? ansMatch[1].toUpperCase() : (ansMap[num]?.correct || 'A'),
+            solution: solMatch ? solMatch[1].trim() : (fallbackSol || ansMap[num]?.solution || '')
+          };
+        });
+      }
+
+      let qBlocks = cleanExam.split(/(?=(?:^|\n)\s*(?:Câu|Bài)\s*\d+\s*[:.)\-]?)/i).filter(b => b.trim());
+      if (qBlocks.length <= 1) {
+        qBlocks = cleanExam.split(/(?=(?:^|\n)\s*\d{1,3}\s*[:.)]\s+)/).filter(b => b.trim());
+      }
+
+      return qBlocks.map((block, idx) => {
+        const numMatch = block.match(/^\s*(?:(?:Câu|Bài)\s*(\d+)|(\d{1,3}))\s*[:.)\-]?\s*([\s\S]*)/i);
+        const qNum = numMatch ? Number(numMatch[1] || numMatch[2]) : idx + 1;
+        const content = numMatch ? numMatch[3].trim() : block.trim();
+
+        const splitOpts = content.split(/(?=(?:^|\s)[ABCD]\.\s+)/);
+        let qText = content;
+        let options = [];
+
+        if (splitOpts.length >= 4) {
+          qText = splitOpts[0].trim();
+          options = splitOpts.slice(1, 5).map(o => o.trim());
+        } else {
+          const lineOpts = content.match(/^[ABCD]\.\s+.*/gm);
+          if (lineOpts && lineOpts.length >= 2) {
+            options = lineOpts.slice(0, 4).map(o => o.trim());
+            qText = content.split(/\n\s*A\./)[0].trim();
+          }
+        }
+
+        const mapped = ansMap[qNum] || { correct: 'A', solution: '' };
+        return {
+          id: 'q-' + Date.now() + '-' + idx,
+          num: qNum,
+          type: options.length >= 2 ? 'mcq' : 'short',
+          text: qText,
+          options,
+          correct: mapped.correct,
+          solution: mapped.solution,
+          imageUrl: '',
+          imageAlign: 'center',
+          imageWidth: 60,
+          imageCaption: ''
+        };
+      });
+    };
+
+    const formatDuration = (sec = 0) => {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    };
+
+    const exportToCSV = (filename, rows) => {
+      const csv = '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    };
+
+    // =========================================================================
+    // 4. COMPONENT HIỂN THỊ CÔNG THỨC KATEX & ẢNH CÂU HỎI
+    // =========================================================================
+    const MathText = ({ text = '', className = '' }) => {
+      const html = useMemo(() => {
+        if (!text) return '';
+        let safe = String(text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+
+        const renderKatex = (expr, displayMode) => {
+          if (!window.katex) return expr;
+          try {
+            return window.katex.renderToString(expr.trim(), {
+              displayMode,
+              throwOnError: false,
+              strict: false
+            });
+          } catch (e) {
+            return expr;
+          }
+        };
+
+        safe = safe.replace(/\$\$([\s\S]*?)\$\$/g, (_, m) => renderKatex(m, true));
+        safe = safe.replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => renderKatex(m, true));
+        safe = safe.replace(/\$([^$\n]+?)\$/g, (_, m) => renderKatex(m, false));
+        safe = safe.replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => renderKatex(m, false));
+        return safe.replace(/\n/g, '<br/>');
+      }, [text]);
+
+      return <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+    };
+
+    const QuestionImage = ({ q }) => {
+      if (!q?.imageUrl) return null;
+      const alignClass = q.imageAlign === 'left' ? 'mr-auto' : q.imageAlign === 'right' ? 'ml-auto' : 'mx-auto';
+      return (
+        <figure className={`my-2 ${alignClass}`} style={{ width: `${q.imageWidth || 60}%`, maxWidth: '100%' }}>
+          <img
+            src={q.imageUrl}
+            alt={q.imageCaption || 'Hình minh họa'}
+            className="w-full h-auto rounded-xl border border-slate-200 shadow-sm"
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+          {q.imageCaption && (
+            <figcaption className="text-[11px] text-slate-500 text-center mt-1 italic">{q.imageCaption}</figcaption>
+          )}
+        </figure>
+      );
+    };
+
+    // =========================================================================
+    // 5. MÀN HÌNH ĐĂNG NHẬP (2 LUỒNG: HỌC SINH BẰNG SBD & GIÁO VIÊN BẰNG MẬT KHẨU)
+    // =========================================================================
+    const LoginScreen = ({ students, teacherPassword, onLogin, showToast }) => {
       const [role, setRole] = useState('student');
       const [sbd, setSbd] = useState('');
-      const [email, setEmail] = useState(teacherEmail || TEACHER_INFO.defaultEmail);
       const [password, setPassword] = useState('');
 
       const handleSubmit = (e) => {
@@ -328,15 +497,10 @@
           }
           onLogin({ role: 'student', ...found });
         } else {
-          const cleanEmail = email.trim().toLowerCase();
-          const expectedEmail = (teacherEmail || TEACHER_INFO.defaultEmail).trim().toLowerCase();
-          if (cleanEmail !== expectedEmail) {
-            return showToast('Email giáo viên chưa chính xác!', 'error');
-          }
           if (password !== teacherPassword) {
             return showToast('Mật khẩu giáo viên chưa chính xác!', 'error');
           }
-          onLogin({ role: 'teacher', name: TEACHER_INFO.name, email: expectedEmail, sbd: 'GV-THUAN' });
+          onLogin({ role: 'teacher', name: TEACHER_INFO.name, sbd: 'GV-THUAN' });
         }
       };
 
@@ -381,28 +545,16 @@
                   <p className="text-[11px] text-slate-400 mt-1.5">SBD mẫu dùng thử: <b>10A6-01</b>, <b>10A8-01</b>, <b>11A5-01</b></p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">Email cá nhân Giáo viên</label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={e => setEmail(e.target.value)}
-                      placeholder="tranbinhthuan@gmail.com"
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-tealbrand-500 focus:ring-2 focus:ring-tealbrand-100 outline-none text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">Mật khẩu giáo viên</label>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                      placeholder="Nhập mật khẩu bảo vệ..."
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-tealbrand-500 focus:ring-2 focus:ring-tealbrand-100 outline-none text-sm"
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-400">Mặc định: <b>{TEACHER_INFO.defaultEmail}</b> / <b>thuan2026</b></p>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Mật khẩu giáo viên</label>
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu bảo vệ..."
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-tealbrand-500 focus:ring-2 focus:ring-tealbrand-100 outline-none text-sm"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1.5">Mật khẩu mặc định: <b>thuan2026</b> (có thể đổi trong Tổng quan GV)</p>
                 </div>
               )}
 
@@ -419,16 +571,14 @@
     };
 
     // =========================================================================
-    // 6. TỔNG QUAN GIÁO VIÊN (BACKUP/RESTORE + ĐỔI EMAIL & MẬT KHẨU)
+    // 6. TỔNG QUAN GIÁO VIÊN (BACKUP/RESTORE + ĐỔI MẬT KHẨU)
     // =========================================================================
     const TeacherDashboard = ({
       students, exams, submissions, materials,
       onExportBackup, onImportBackup,
-      teacherEmail, onChangeEmail,
       teacherPassword, onChangePassword,
       readBackupFn, showToast
     }) => {
-      const [newEmail, setNewEmail] = useState(teacherEmail || TEACHER_INFO.defaultEmail);
       const [newPass, setNewPass] = useState('');
       const isIframe = (() => {
         try { return window.self !== window.top; } catch (e) { return true; }
@@ -439,7 +589,7 @@
           {isIframe && (
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
               <div>
-                <b>Lưu ý lưu trữ:</b> Bạn đang mở trong khung xem trước (Preview). Để dữ liệu lưu vĩnh viễn và đồng bộ giữa nhiều thiết bị, hãy điền <code>firebaseConfig</code> vào file <code>index.html</code> rồi tải lên GitHub Pages / Netlify.
+                <b>Lưu ý lưu trữ:</b> Bạn đang mở trong khung xem trước (Preview). Để dữ liệu lưu vĩnh viễn khi tải lại trang, hãy tải tệp <code>index.html</code> về máy mở bằng <b>Chrome / Edge</b>, hoặc bấm <b>Tải file Sao lưu JSON</b> thường xuyên.
               </div>
             </div>
           )}
@@ -468,7 +618,7 @@
             {/* Backup & Restore */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <h3 className="font-bold text-slate-900 text-sm">💾 Sao lưu & Khôi phục Cơ sở dữ liệu (JSON)</h3>
-              <p className="text-xs text-slate-500">Lưu toàn bộ SBD, tên học sinh, đề kiểm tra, bài nộp, tài liệu và tài khoản giáo viên ra 1 file an toàn.</p>
+              <p className="text-xs text-slate-500">Lưu toàn bộ SBD, tên học sinh, đề kiểm tra, bài nộp, tài liệu và mật khẩu ra 1 file an toàn.</p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <button onClick={onExportBackup} className="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold shadow">
                   💾 Tải file Sao lưu JSON
@@ -492,27 +642,10 @@
               </div>
             </div>
 
-            {/* Email & Password */}
+            {/* Password */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-              <h3 className="font-bold text-slate-900 text-sm">🔒 Tài khoản Giáo viên (Email & Mật khẩu)</h3>
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  value={newEmail}
-                  onChange={e => setNewEmail(e.target.value)}
-                  placeholder="Email cá nhân giáo viên"
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-primary-500"
-                />
-                <button
-                  onClick={() => {
-                    if (!newEmail.includes('@')) return showToast('Email không hợp lệ!', 'error');
-                    onChangeEmail(newEmail.trim().toLowerCase());
-                  }}
-                  className="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold"
-                >
-                  Lưu Email
-                </button>
-              </div>
+              <h3 className="font-bold text-slate-900 text-sm">🔒 Đổi mật khẩu Giáo viên</h3>
+              <p className="text-xs text-slate-500">Mật khẩu hiện tại đang bảo vệ khu vực quản lý đề, SBD và điểm số.</p>
               <div className="flex gap-2">
                 <input
                   type="password"
@@ -532,7 +665,7 @@
                   Đổi MK
                 </button>
               </div>
-              <div className="text-[11px] text-slate-400">Đang dùng: <code>{teacherEmail}</code> / <code>{teacherPassword}</code></div>
+              <div className="text-[11px] text-slate-400">Đang dùng: <code>{teacherPassword}</code></div>
             </div>
           </div>
         </div>
@@ -540,7 +673,152 @@
     };
 
     // =========================================================================
-    // 8. TẠO ĐỀ WORD / LATEX THÔNG MINH (KHÔI PHỤC ĐẦY ĐỦ)
+    // 7. QUẢN LÝ LỚP & SBD (KHÔI PHỤC ĐẦY ĐỦ + NHẬP EXCEL HÀNG LOẠT)
+    // =========================================================================
+    const StudentManagerView = ({ students, setStudents, persistNow, showToast }) => {
+      const [sbd, setSbd] = useState('');
+      const [name, setName] = useState('');
+      const [className, setClassName] = useState('10A6');
+      const [filterClass, setFilterClass] = useState('ALL');
+
+      const filtered = students.filter(s => filterClass === 'ALL' || s.className === filterClass);
+
+      const handleAdd = (e) => {
+        e.preventDefault();
+        const cleanSbd = sbd.trim().toUpperCase();
+        if (!cleanSbd || !name.trim()) return showToast('Vui lòng nhập đầy đủ SBD và Họ tên!', 'error');
+        if (students.some(s => s.sbd.toUpperCase() === cleanSbd)) return showToast('SBD này đã tồn tại!', 'error');
+        const next = [{ sbd: cleanSbd, name: name.trim(), className }, ...students];
+        setStudents(next);
+        persistNow({ students: next });
+        setSbd('');
+        setName('');
+        showToast(`Đã thêm học sinh ${name.trim()} (${cleanSbd}).`);
+      };
+
+      const handleDelete = (targetSbd) => {
+        const next = students.filter(s => s.sbd !== targetSbd);
+        setStudents(next);
+        persistNow({ students: next });
+        showToast(`Đã xóa SBD ${targetSbd}.`);
+      };
+
+      const downloadTemplateExcel = () => {
+        if (!window.XLSX) return showToast('Đang tải thư viện Excel...', 'error');
+        const ws = window.XLSX.utils.json_to_sheet([
+          { SBD: '10A6-10', 'Họ tên': 'Nguyễn Văn A', Lớp: '10A6' },
+          { SBD: '10A6-11', 'Họ tên': 'Trần Thị B', Lớp: '10A6' }
+        ]);
+        const wb = window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(wb, ws, 'DanhSachSBD');
+        window.XLSX.writeFile(wb, 'Mau_Nhap_SBD_MATH_HUB.xlsx');
+      };
+
+      const handleImportExcel = (e) => {
+        const file = e.target.files?.[0];
+        if (!file || !window.XLSX) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          try {
+            const wb = window.XLSX.read(evt.target.result, { type: 'array' });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            const rows = window.XLSX.utils.sheet_to_json(ws, { defval: '' });
+            const existing = new Set(students.map(s => s.sbd.toUpperCase()));
+            const added = [];
+            rows.forEach(r => {
+              const rSbd = String(r.SBD || r.sbd || r['Số báo danh'] || '').trim().toUpperCase();
+              const rName = String(r['Họ tên'] || r['Ho ten'] || r.name || r['Tên'] || '').trim();
+              const rClass = String(r['Lớp'] || r.Lop || r.className || '10A6').trim();
+              if (rSbd && rName && !existing.has(rSbd)) {
+                existing.add(rSbd);
+                added.push({ sbd: rSbd, name: rName, className: rClass });
+              }
+            });
+            if (added.length === 0) {
+              return showToast('Không có học sinh mới hợp lệ (hoặc SBD bị trùng).', 'error');
+            }
+            const next = [...added, ...students];
+            setStudents(next);
+            persistNow({ students: next });
+            showToast(`Đã nhập thành công ${added.length} học sinh từ Excel & tự động lưu!`);
+          } catch (err) {
+            showToast('Không đọc được file Excel. Vui lòng dùng file mẫu!', 'error');
+          }
+        };
+        reader.readAsArrayBuffer(file);
+        e.target.value = '';
+      };
+
+      return (
+        <div className="space-y-4">
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold text-slate-900 text-sm">Quản lý Lớp & Số báo danh (SBD)</h2>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={downloadTemplateExcel} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
+                  📥 Tải file mẫu Excel
+                </button>
+                <label className="px-3 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold cursor-pointer shadow">
+                  📤 Nhập Excel hàng loạt
+                  <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImportExcel} />
+                </label>
+              </div>
+            </div>
+
+            <form onSubmit={handleAdd} className="grid sm:grid-cols-4 gap-2">
+              <input value={sbd} onChange={e => setSbd(e.target.value)} placeholder="SBD (vd: 10A6-05)" className="px-3 py-2 rounded-xl border border-slate-200 text-xs uppercase outline-none focus:border-primary-500" />
+              <input value={name} onChange={e => setName(e.target.value)} placeholder="Họ và tên học sinh" className="px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-primary-500 sm:col-span-2" />
+              <div className="flex gap-2">
+                <select value={className} onChange={e => setClassName(e.target.value)} className="flex-1 px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white">
+                  {CLASSES.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold">Thêm</button>
+              </div>
+            </form>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700">Danh sách ({filtered.length} học sinh)</span>
+              <select value={filterClass} onChange={e => setFilterClass(e.target.value)} className="px-3 py-1 rounded-lg border border-slate-200 text-xs bg-white">
+                <option value="ALL">Tất cả các lớp</option>
+                {CLASSES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="p-3 font-bold">SBD</th>
+                    <th className="p-3 font-bold">Họ và tên</th>
+                    <th className="p-3 font-bold">Lớp</th>
+                    <th className="p-3 font-bold text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map(st => (
+                    <tr key={st.sbd} className="hover:bg-slate-50">
+                      <td className="p-3 font-bold text-primary-700">{st.sbd}</td>
+                      <td className="p-3 font-medium text-slate-800">{st.name}</td>
+                      <td className="p-3"><span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">{st.className}</span></td>
+                      <td className="p-3 text-right">
+                        <button onClick={() => handleDelete(st.sbd)} className="text-rose-600 hover:text-rose-800 font-bold">Xóa</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filtered.length === 0 && (
+                    <tr><td colSpan={4} className="p-6 text-center text-slate-400">Chưa có học sinh nào.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    // =========================================================================
+    // 8. TẠO ĐỀ WORD / LATEX THÔNG MINH (KHÔI PHỤC & CẢI TIẾN)
     // =========================================================================
     const WordExamParser = ({ exams, setExams, persistNow, showToast, onPublished }) => {
       const [step, setStep] = useState(1);
@@ -651,6 +929,22 @@
             </div>
             <button onClick={() => setExamRaw(normalizeLatexText(examRaw))} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold border border-primary-100">
               ✨ Chuẩn hóa LaTeX
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const converted = latexToMathTypeFormat(examRaw + (ansRaw ? '\n\n' + ansRaw : ''));
+                const ta = document.createElement('textarea');
+                ta.value = converted;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                showToast('Đã copy chuẩn \\(...\\) cho MathType!');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-tealbrand-50 text-tealbrand-700 text-xs font-bold border border-tealbrand-100"
+            >
+              🔄 Copy chuẩn MathType
             </button>
           </div>
 
@@ -1385,7 +1679,6 @@
       const [exams, setExams] = useState(() => loadInitial('exams', INITIAL_EXAMS));
       const [submissions, setSubmissions] = useState(() => loadInitial('submissions', []));
       const [materials, setMaterials] = useState(() => loadInitial('materials', INITIAL_MATERIALS));
-      const [teacherEmail, setTeacherEmail] = useState(() => loadInitial('teacherEmail', TEACHER_INFO.defaultEmail));
       const [teacherPassword, setTeacherPassword] = useState(() => loadInitial('teacherPassword', DEFAULT_PASSWORD));
       const [toast, setToast] = useState(null);
       const [isLoadingCloud, setIsLoadingCloud] = useState(true);
@@ -1648,7 +1941,6 @@
           <>
             <LoginScreen
               students={students}
-              teacherEmail={teacherEmail}
               teacherPassword={teacherPassword}
               onLogin={handleLogin}
               showToast={showToast}
@@ -1725,8 +2017,6 @@
               <TeacherDashboard
                 students={students} exams={exams} submissions={submissions} materials={materials}
                 onExportBackup={handleExportBackup} onImportBackup={handleImportBackup}
-                teacherEmail={teacherEmail}
-                onChangeEmail={(em) => { setTeacherEmail(em); persistNow({ teacherEmail: em }); showToast('Đã cập nhật Email Giáo viên!'); }}
                 teacherPassword={teacherPassword}
                 onChangePassword={(p) => { setTeacherPassword(p); persistNow({ teacherPassword: p }); showToast('Đã đổi mật khẩu Giáo viên!'); }}
                 readBackupFn={readMasterBackup}
