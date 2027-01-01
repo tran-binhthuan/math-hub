@@ -1270,36 +1270,38 @@
       useEffect(() => {
         let mounted = true;
         let sbChannel = null;
+        let pollTimer = null;
         const fetchAllFromSupabase = async () => {
           const sb = window.__MH_SUPABASE__;
           if (!sb?.enabled || !sb.client) return false;
-          try {
-            const c = sb.client;
-            const [stRes, exRes, subRes, matRes, setRes] = await Promise.all([
-              c.from('students').select('*'),
-              c.from('exams').select('*').order('created_at', { ascending: false }),
-              c.from('submissions').select('*').order('submitted_at', { ascending: false }),
-              c.from('materials').select('*').order('uploaded_at', { ascending: false }),
-              c.from('app_settings').select('*').eq('key', 'teacher_password').maybeSingle()
-            ]);
-            const queryResults = [stRes, exRes, subRes, matRes, setRes];
-            const failed = queryResults.find(r => r?.error);
-            if (failed?.error) throw failed.error;
-            if (!mounted) return true;
-            // Supabase là nguồn dữ liệu dùng chung: mảng rỗng cũng phải được áp dụng
-            // để thiết bị khác nhận được thao tác xóa hết dữ liệu.
-            setStudents((stRes.data || []).map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
-            setExams((exRes.data || []).map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })));
-            setSubmissions((subRes.data || []).map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })));
-            setMaterials((matRes.data || []).map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })));
-            if (setRes?.data?.value?.teacherPassword) setTeacherPassword(setRes.data.value.teacherPassword);
-            setCloudReady(true);
-            return true;
-          } catch (err) {
-            console.error('[MATH HUB] Không đọc được dữ liệu Supabase:', err);
-            showToast(`Lỗi tải dữ liệu Supabase: ${err.message || err}`, 'error');
-            return false;
-          }
+          const c = sb.client;
+          // Đọc độc lập từng bảng: lỗi một bảng không được chặn dữ liệu các bảng còn lại.
+          const tasks = await Promise.all([
+            c.from('students').select('*'),
+            c.from('exams').select('*').order('created_at', { ascending: false }),
+            c.from('submissions').select('*').order('submitted_at', { ascending: false }),
+            c.from('materials').select('*').order('uploaded_at', { ascending: false }),
+            c.from('app_settings').select('*').eq('key', 'teacher_password').maybeSingle()
+          ]);
+          if (!mounted) return true;
+          const [stRes, exRes, subRes, matRes, setRes] = tasks;
+          const errors = [];
+          if (stRes.error) errors.push('students: ' + stRes.error.message);
+          else setStudents((stRes.data || []).map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
+          if (exRes.error) errors.push('exams: ' + exRes.error.message);
+          else setExams((exRes.data || []).map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })));
+          if (subRes.error) errors.push('submissions: ' + subRes.error.message);
+          else setSubmissions((subRes.data || []).map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })));
+          if (matRes.error) errors.push('materials: ' + matRes.error.message);
+          else setMaterials((matRes.data || []).map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })));
+          // app_settings là tuỳ chọn; lỗi ở bảng này không làm hỏng đồng bộ nội dung chính.
+          if (setRes.error) errors.push('app_settings: ' + setRes.error.message);
+          else if (setRes.data?.value?.teacherPassword) setTeacherPassword(setRes.data.value.teacherPassword);
+          if (errors.length) console.error('[MATH HUB] Một số bảng chưa đồng bộ:', errors);
+          const coreOk = [stRes, exRes, subRes, matRes].some(r => !r.error);
+          if (coreOk) setCloudReady(true);
+          if (errors.length === 5) showToast('Không đọc được dữ liệu Supabase. Kiểm tra quyền RLS và cấu trúc bảng.', 'error');
+          return coreOk;
         };
 
         window.__MH_MIGRATE_TO_SUPABASE__ = async () => {
@@ -1341,6 +1343,8 @@
                   }
                 });
             }
+            // Polling dự phòng khi Realtime bị tắt hoặc mất kết nối.
+            pollTimer = window.setInterval(() => { fetchAllFromSupabase(); }, 15000);
           }
           hydratedRef.current = true;
           isLoadedRef.current = true;
@@ -1348,6 +1352,7 @@
         })();
         return () => {
           mounted = false;
+          if (pollTimer) window.clearInterval(pollTimer);
           if (sbChannel && window.__MH_SUPABASE__?.client) { try { window.__MH_SUPABASE__.client.removeChannel(sbChannel); } catch (e) {} }
         };
       }, []);
