@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MATH HUB – Học Toán Thông Minh</title>
+  <title>MATH HUB 2 – Đồng bộ đa thiết bị</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -87,7 +87,7 @@
     // 1. DỮ LIỆU & CẤU HÌNH MẶC ĐỊNH
     const TEACHER_INFO = {
       name: 'Thầy Trần Bình Thuận',
-      school: 'MATH HUB – Học Toán Thông Minh'
+      school: 'MATH HUB 2 – Học Toán Thông Minh'
     };
     const DEFAULT_PASSWORD = 'thuan2026';
     const CLASSES = ['10A6', '10A8', '11A5', '11A7'];
@@ -1198,181 +1198,235 @@
       const [toast, setToast] = useState(null);
       const [isLoadingCloud, setIsLoadingCloud] = useState(true);
       const [cloudReady, setCloudReady] = useState(false);
-      const isLoadedRef = useRef(false);
+      const [syncStatus, setSyncStatus] = useState('Đang kết nối...');
+      const [lastSyncedAt, setLastSyncedAt] = useState(null);
+
+      const mountedRef = useRef(true);
       const hydratedRef = useRef(false);
+      const stateRef = useRef(null);
+      const writeQueueRef = useRef(Promise.resolve());
+      const clientIdRef = useRef((window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `mh-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      const lastRemoteUpdatedRef = useRef('');
+      const applyingRemoteRef = useRef(false);
 
-      const showToast = (msg, type = 'success') => { setToast({ msg, type }); setTimeout(() => setToast(null), 3200); };
+      const currentSnapshot = () => ({
+        students: stateRef.current?.students ?? students,
+        exams: stateRef.current?.exams ?? exams,
+        submissions: stateRef.current?.submissions ?? submissions,
+        materials: stateRef.current?.materials ?? materials,
+        teacherPassword: stateRef.current?.teacherPassword ?? teacherPassword
+      });
+      stateRef.current = { students, exams, submissions, materials, teacherPassword };
 
-      const syncToSupabase = async (colName, items, prevItems = []) => {
-        const sb = window.__MH_SUPABASE__;
-        if (!sb?.enabled || !sb.client) throw new Error('Supabase chưa được cấu hình hoặc chưa tải được thư viện.');
-        const client = sb.client;
-        const safeItems = Array.isArray(items) ? items : [];
-        const idKey = colName === 'students' ? 'sbd' : 'id';
-        const prevIds = new Set((Array.isArray(prevItems) ? prevItems : []).map(x => String(x?.[idKey])));
-        const nextIds = new Set(safeItems.map(x => String(x?.[idKey])));
-        for (const oldId of prevIds) {
-          if (oldId !== 'undefined' && !nextIds.has(oldId)) {
-            const del = await client.from(colName).delete().eq(idKey, oldId);
-            if (del.error) throw del.error;
-          }
-        }
-        let rows = [];
-        if (colName === 'students') {
-          rows = safeItems.map(s => ({ sbd: s.sbd, name: s.name, class_name: s.className }));
-        } else if (colName === 'exams') {
-          rows = safeItems.map(ex => ({ id: ex.id, title: ex.title, duration_min: ex.durationMin || 15, target_classes: ex.targetClasses || [], questions: ex.questions || [], created_at: ex.createdAt || new Date().toISOString() }));
-        } else if (colName === 'submissions') {
-          rows = safeItems.map(s => ({ id: s.id, exam_id: s.examId, exam_title: s.examTitle, sbd: s.sbd, student_name: s.studentName, class_name: s.className, score: s.score, correct_count: s.correctCount, total: s.total, duration_sec: s.durationSec, answers: s.answers || {}, submitted_at: s.submittedAt || new Date().toISOString() }));
-        } else if (colName === 'materials') {
-          rows = safeItems.map(m => ({ id: m.id, title: m.title, grade: m.grade, type: m.type || 'PDF', content_text: m.contentText || '', file_url: m.fileUrl || '', is_external: Boolean(m.isExternal), uploaded_at: m.uploadedAt || new Date().toISOString() }));
-        } else {
-          throw new Error(`Bảng không được hỗ trợ: ${colName}`);
-        }
-        if (rows.length) {
-          const result = await client.from(colName).upsert(rows, { onConflict: idKey });
-          if (result.error) throw result.error;
-        }
-        return true;
+      const showToast = (msg, type = 'success') => {
+        setToast({ msg, type });
+        window.setTimeout(() => { if (mountedRef.current) setToast(null); }, 3600);
       };
 
-      const persistNow = async (override = {}) => {
-        if (!isLoadedRef.current && Object.keys(override).length === 0) return;
-        const snapshot = {
-          students: override.students ?? students,
-          exams: override.exams ?? exams,
-          submissions: override.submissions ?? submissions,
-          materials: override.materials ?? materials,
-          teacherPassword: override.teacherPassword ?? teacherPassword
-        };
+      const saveLocal = (snapshot) => {
         Object.entries(snapshot).forEach(([k, v]) => {
           try { localStorage.setItem(STORAGE_KEYS[k] || ('mh_' + k), JSON.stringify(v)); } catch (e) {}
         });
         writeMasterBackup(snapshot);
+      };
+
+      const applySnapshot = (data) => {
+        if (!data || typeof data !== 'object') throw new Error('Dữ liệu đám mây không hợp lệ.');
+        applyingRemoteRef.current = true;
+        const normalized = {
+          students: Array.isArray(data.students) ? data.students : [],
+          exams: Array.isArray(data.exams) ? data.exams : [],
+          submissions: Array.isArray(data.submissions) ? data.submissions : [],
+          materials: Array.isArray(data.materials) ? data.materials : [],
+          teacherPassword: typeof data.teacherPassword === 'string' && data.teacherPassword.length >= 4
+            ? data.teacherPassword : DEFAULT_PASSWORD
+        };
+        setStudents(normalized.students);
+        setExams(normalized.exams);
+        setSubmissions(normalized.submissions);
+        setMaterials(normalized.materials);
+        setTeacherPassword(normalized.teacherPassword);
+        stateRef.current = normalized;
+        saveLocal(normalized);
+        window.setTimeout(() => { applyingRemoteRef.current = false; }, 0);
+      };
+
+      const cloudClient = () => {
+        const sb = window.__MH_SUPABASE__;
+        if (!sb?.enabled || !sb.client) throw new Error('Không khởi tạo được Supabase. Kiểm tra URL, publishable key và thư viện Supabase.');
+        return sb.client;
+      };
+
+      // Một hàng JSONB duy nhất giúp lưu toàn bộ trạng thái theo một giao dịch upsert,
+      // tránh tình trạng 4 bảng được ghi đồng thời nhưng chỉ một vài bảng thành công.
+      const writeCloudSnapshot = async (snapshot) => {
+        const client = cloudClient();
+        const updatedAt = new Date().toISOString();
+        const payload = {
+          schemaVersion: 2,
+          clientId: clientIdRef.current,
+          updatedAt,
+          data: snapshot
+        };
+        const { error } = await client.from('app_settings').upsert({
+          key: 'math_hub_state_v2',
+          value: payload,
+          updated_at: updatedAt
+        }, { onConflict: 'key' });
+        if (error) throw error;
+        lastRemoteUpdatedRef.current = updatedAt;
+        setLastSyncedAt(updatedAt);
+        setSyncStatus('Đã đồng bộ');
+      };
+
+      const persistNow = (override = {}) => {
+        const snapshot = { ...currentSnapshot(), ...override };
+        saveLocal(snapshot);
+        stateRef.current = snapshot;
+
+        if (!hydratedRef.current || applyingRemoteRef.current) return Promise.resolve(true);
+        setSyncStatus('Đang gửi dữ liệu...');
+        // Ghi tuần tự để các thao tác liên tiếp không ghi đè nhau theo thứ tự ngược.
+        const task = writeQueueRef.current
+          .catch(() => undefined)
+          .then(() => writeCloudSnapshot(snapshot))
+          .catch((err) => {
+            console.error('[MATH HUB] Lỗi ghi Supabase:', err);
+            setSyncStatus('Chưa đồng bộ');
+            showToast(`Lưu trên thiết bị được, nhưng chưa lên đám mây: ${err.message || err}`, 'error');
+            return false;
+          });
+        writeQueueRef.current = task;
+        return task;
+      };
+
+      const readCloudSnapshot = async () => {
+        const client = cloudClient();
+        const { data: row, error } = await client.from('app_settings')
+          .select('key,value,updated_at')
+          .eq('key', 'math_hub_state_v2')
+          .maybeSingle();
+        if (error) throw error;
+        if (row?.value?.data) {
+          const payload = row.value;
+          lastRemoteUpdatedRef.current = payload.updatedAt || row.updated_at || '';
+          applySnapshot(payload.data);
+          setCloudReady(true);
+          setLastSyncedAt(lastRemoteUpdatedRef.current || null);
+          setSyncStatus('Đã đồng bộ');
+          return true;
+        }
+        return false;
+      };
+
+      const importLegacyCloud = async () => {
+        const client = cloudClient();
+        const [st, ex, sub, mat, pass] = await Promise.all([
+          client.from('students').select('*'),
+          client.from('exams').select('*').order('created_at', { ascending: false }),
+          client.from('submissions').select('*').order('submitted_at', { ascending: false }),
+          client.from('materials').select('*').order('uploaded_at', { ascending: false }),
+          client.from('app_settings').select('value').eq('key', 'teacher_password').maybeSingle()
+        ]);
+        for (const result of [st, ex, sub, mat, pass]) if (result.error) throw result.error;
+
+        const legacy = {
+          students: (st.data || []).map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })),
+          exams: (ex.data || []).map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })),
+          submissions: (sub.data || []).map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })),
+          materials: (mat.data || []).map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })),
+          teacherPassword: pass.data?.value?.teacherPassword || DEFAULT_PASSWORD
+        };
+        const hasLegacyCloudData = legacy.students.length || legacy.exams.length || legacy.submissions.length || legacy.materials.length;
+        if (hasLegacyCloudData) {
+          applySnapshot(legacy);
+          await writeCloudSnapshot(legacy);
+          showToast('Đã chuyển dữ liệu Supabase hiện có sang cơ chế đồng bộ mới.');
+        } else {
+          // Chỉ seed dữ liệu cục bộ khi cả trạng thái mới và các bảng cũ đều trống.
+          const local = currentSnapshot();
+          await writeCloudSnapshot(local);
+          showToast('Đã khởi tạo dữ liệu Math Hub trên đám mây.');
+        }
+        setCloudReady(true);
+        return true;
+      };
+
+      const refreshFromCloud = async () => {
         try {
-          if (Object.prototype.hasOwnProperty.call(override, 'students')) await syncToSupabase('students', override.students, students);
-          if (Object.prototype.hasOwnProperty.call(override, 'exams')) await syncToSupabase('exams', override.exams, exams);
-          if (Object.prototype.hasOwnProperty.call(override, 'submissions')) await syncToSupabase('submissions', override.submissions, submissions);
-          if (Object.prototype.hasOwnProperty.call(override, 'materials')) await syncToSupabase('materials', override.materials, materials);
-          if (Object.prototype.hasOwnProperty.call(override, 'teacherPassword') && window.__MH_SUPABASE__?.enabled && window.__MH_SUPABASE__.client) {
-            const result = await window.__MH_SUPABASE__.client.from('app_settings').upsert(
-              { key: 'teacher_password', value: { teacherPassword: override.teacherPassword }, updated_at: new Date().toISOString() },
-              { onConflict: 'key' }
-            );
-            if (result.error) throw result.error;
-          }
+          const client = cloudClient();
+          const { data: row, error } = await client.from('app_settings')
+            .select('value,updated_at')
+            .eq('key', 'math_hub_state_v2')
+            .maybeSingle();
+          if (error) throw error;
+          const payload = row?.value;
+          if (!payload?.data) return false;
+          const remoteStamp = payload.updatedAt || row.updated_at || '';
+          if (payload.clientId === clientIdRef.current || (remoteStamp && remoteStamp === lastRemoteUpdatedRef.current)) return true;
+          // Không áp dụng dữ liệu cũ trong khi thiết bị này còn có thao tác đang chờ ghi.
+          if (writeQueueRef.current && !payload.data) return false;
+          applySnapshot(payload.data);
+          lastRemoteUpdatedRef.current = remoteStamp;
+          setLastSyncedAt(remoteStamp || null);
+          setCloudReady(true);
+          setSyncStatus('Đã nhận dữ liệu từ thiết bị khác');
+          return true;
         } catch (err) {
-          console.error('[MATH HUB] Lỗi đồng bộ Supabase:', err);
-          showToast(`Không đồng bộ được dữ liệu lên Supabase: ${err.message || err}`, 'error');
+          console.error('[MATH HUB] Lỗi nhận dữ liệu:', err);
+          setSyncStatus('Mất kết nối');
+          return false;
         }
       };
 
       useEffect(() => {
-        let mounted = true;
-        let sbChannel = null;
-        let pollTimer = null;
-        const fetchAllFromSupabase = async () => {
-          const sb = window.__MH_SUPABASE__;
-          if (!sb?.enabled || !sb.client) return false;
-          const c = sb.client;
-          // Đọc độc lập từng bảng: lỗi một bảng không được chặn dữ liệu các bảng còn lại.
-          const tasks = await Promise.all([
-            c.from('students').select('*'),
-            c.from('exams').select('*').order('created_at', { ascending: false }),
-            c.from('submissions').select('*').order('submitted_at', { ascending: false }),
-            c.from('materials').select('*').order('uploaded_at', { ascending: false }),
-            c.from('app_settings').select('*').eq('key', 'teacher_password').maybeSingle()
-          ]);
-          if (!mounted) return true;
-          const [stRes, exRes, subRes, matRes, setRes] = tasks;
-          const errors = [];
-          if (stRes.error) errors.push('students: ' + stRes.error.message);
-          else setStudents((stRes.data || []).map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
-          if (exRes.error) errors.push('exams: ' + exRes.error.message);
-          else setExams((exRes.data || []).map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })));
-          if (subRes.error) errors.push('submissions: ' + subRes.error.message);
-          else setSubmissions((subRes.data || []).map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })));
-          if (matRes.error) errors.push('materials: ' + matRes.error.message);
-          else setMaterials((matRes.data || []).map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })));
-          // app_settings là tuỳ chọn; lỗi ở bảng này không làm hỏng đồng bộ nội dung chính.
-          if (setRes.error) errors.push('app_settings: ' + setRes.error.message);
-          else if (setRes.data?.value?.teacherPassword) setTeacherPassword(setRes.data.value.teacherPassword);
-          if (errors.length) console.error('[MATH HUB] Một số bảng chưa đồng bộ:', errors);
-          const coreOk = [stRes, exRes, subRes, matRes].every(r => !r.error);
-          if (coreOk) setCloudReady(true);
-          if (errors.length === 5) showToast('Không đọc được dữ liệu Supabase. Kiểm tra quyền RLS và cấu trúc bảng.', 'error');
-          return coreOk;
-        };
-
-        window.__MH_MIGRATE_TO_SUPABASE__ = async () => {
-          try {
-            const sb = window.__MH_SUPABASE__;
-            if (!sb?.enabled || !sb.client) throw new Error('Supabase chưa kết nối.');
-            showToast('Đang đẩy dữ liệu hiện tại lên Supabase...');
-            // Ghi tuần tự để lỗi được xác định đúng bảng và không báo thành công giả.
-            await syncToSupabase('students', students, []);
-            await syncToSupabase('exams', exams, []);
-            await syncToSupabase('submissions', submissions, []);
-            await syncToSupabase('materials', materials, []);
-            const settingsResult = await sb.client.from('app_settings').upsert(
-              { key: 'teacher_password', value: { teacherPassword }, updated_at: new Date().toISOString() },
-              { onConflict: 'key' }
-            );
-            if (settingsResult.error) throw new Error('app_settings: ' + settingsResult.error.message);
-            showToast('Đã đẩy dữ liệu lên Supabase thành công. Hãy tải lại Math Hub trên điện thoại.');
-            await fetchAllFromSupabase();
-          } catch (err) {
-            console.error('[MATH HUB] Lỗi chuyển dữ liệu lên Supabase:', err);
-            showToast('Không đẩy được dữ liệu: ' + (err?.message || String(err)), 'error');
-          }
-        };
+        let channel = null;
+        let pollId = null;
+        mountedRef.current = true;
 
         (async () => {
-          const idbData = await idbGet(MASTER_KEY);
-          if (mounted && idbData && typeof idbData === 'object') {
-            if (Array.isArray(idbData.students)) setStudents(idbData.students);
-            if (Array.isArray(idbData.exams)) setExams(idbData.exams);
-            if (Array.isArray(idbData.submissions)) setSubmissions(idbData.submissions);
-            if (Array.isArray(idbData.materials)) setMaterials(idbData.materials);
-            if (typeof idbData.teacherPassword === 'string' && idbData.teacherPassword.length >= 4) setTeacherPassword(idbData.teacherPassword);
+          try {
+            // Ưu tiên bản cloud. Không để bản local rỗng ghi đè dữ liệu đã có trên cloud.
+            const found = await readCloudSnapshot();
+            if (!found) await importLegacyCloud();
+            hydratedRef.current = true;
+            setCloudReady(true);
+            setSyncStatus('Đã đồng bộ');
+          } catch (err) {
+            console.error('[MATH HUB] Khởi tạo cloud thất bại:', err);
+            setSyncStatus('Chưa kết nối');
+            showToast(`Không tải được dữ liệu đám mây: ${err.message || err}`, 'error');
+          } finally {
+            hydratedRef.current = true;
+            if (mountedRef.current) setIsLoadingCloud(false);
           }
-          if (window.__MH_SUPABASE__?.enabled) {
-            const ok = await fetchAllFromSupabase();
-            if (ok && mounted) {
-              sbChannel = window.__MH_SUPABASE__.client.channel('mh-realtime')
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, fetchAllFromSupabase)
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'exams' }, fetchAllFromSupabase)
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, fetchAllFromSupabase)
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'materials' }, fetchAllFromSupabase)
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, fetchAllFromSupabase)
-                .subscribe((status, err) => {
-                  console.log('[MATH HUB] Supabase Realtime:', status, err || '');
-                  if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-                    showToast('Kết nối đồng bộ Realtime bị gián đoạn. Website sẽ thử tải lại khi kết nối hoạt động.', 'error');
-                  }
-                });
-            }
-            // Polling dự phòng khi Realtime bị tắt hoặc mất kết nối.
-            pollTimer = window.setInterval(() => { fetchAllFromSupabase(); }, 15000);
-          }
-          hydratedRef.current = true;
-          isLoadedRef.current = true;
-          if (mounted) setIsLoadingCloud(false);
+
+          if (!mountedRef.current || !window.__MH_SUPABASE__?.client) return;
+          channel = window.__MH_SUPABASE__.client.channel('math-hub-state-v2')
+            .on('postgres_changes', {
+              event: '*', schema: 'public', table: 'app_settings',
+              filter: 'key=eq.math_hub_state_v2'
+            }, () => { refreshFromCloud(); })
+            .subscribe((status) => {
+              if (status === 'SUBSCRIBED') setSyncStatus('Đã kết nối Realtime');
+              if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                setSyncStatus('Đang thử kết nối lại');
+              }
+            });
+          // Polling dự phòng nếu Realtime bị chặn hoặc mất kết nối.
+          pollId = window.setInterval(() => { if (document.visibilityState === 'visible') refreshFromCloud(); }, 12000);
         })();
+
         return () => {
-          mounted = false;
-          if (pollTimer) window.clearInterval(pollTimer);
-          if (sbChannel && window.__MH_SUPABASE__?.client) { try { window.__MH_SUPABASE__.client.removeChannel(sbChannel); } catch (e) {} }
+          mountedRef.current = false;
+          if (pollId) window.clearInterval(pollId);
+          if (channel && window.__MH_SUPABASE__?.client) window.__MH_SUPABASE__.client.removeChannel(channel);
         };
       }, []);
 
       useEffect(() => {
-        if (!hydratedRef.current || !isLoadedRef.current) return;
-        const snapshot = { students, exams, submissions, materials, teacherPassword };
-        Object.entries(snapshot).forEach(([k, v]) => {
-          try { localStorage.setItem(STORAGE_KEYS[k] || ('mh_' + k), JSON.stringify(v)); } catch (e) {}
-        });
-        writeMasterBackup(snapshot);
+        if (!hydratedRef.current) return;
+        saveLocal({ students, exams, submissions, materials, teacherPassword });
       }, [students, exams, submissions, materials, teacherPassword]);
 
       const handleLogin = (u) => {
@@ -1380,37 +1434,32 @@
         try { localStorage.setItem('mh_user', JSON.stringify(u)); } catch (e) {}
         setTab(u.role === 'teacher' ? 'dashboard' : 'exams');
       };
-
       const handleLogout = () => {
-        persistNow(); setUser(null);
+        setUser(null);
         try { localStorage.removeItem('mh_user'); } catch (e) {}
-        showToast('Đã đăng xuất. Toàn bộ dữ liệu đã được sao lưu.');
+        showToast('Đã đăng xuất.');
       };
-
       const handleExportBackup = () => {
-        const payload = { students, exams, submissions, materials, teacherPassword, updatedAt: new Date().toISOString() };
+        const payload = { ...currentSnapshot(), updatedAt: new Date().toISOString() };
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a'); a.href = url; a.download = `MATH_HUB_Backup_${new Date().toISOString().slice(0, 10)}.json`;
         document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
         showToast('Đã tải file sao lưu JSON!');
       };
-
       const handleImportBackup = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = (ev) => {
+        reader.onload = async (ev) => {
           try {
             const d = JSON.parse(ev.target.result);
-            if (d.students) setStudents(d.students);
-            if (d.exams) setExams(d.exams);
-            if (d.submissions) setSubmissions(d.submissions);
-            if (d.materials) setMaterials(d.materials);
-            if (d.teacherPassword) setTeacherPassword(d.teacherPassword);
-            persistNow(d);
-            showToast('Khôi phục cơ sở dữ liệu thành công!');
-          } catch (err) { showToast('File sao lưu không hợp lệ!', 'error'); }
+            const next = { ...currentSnapshot(), ...d };
+            setStudents(next.students); setExams(next.exams); setSubmissions(next.submissions);
+            setMaterials(next.materials); setTeacherPassword(next.teacherPassword);
+            const ok = await persistNow(next);
+            if (ok) showToast('Đã khôi phục và đồng bộ bản sao lưu.');
+          } catch (err) { showToast(`File sao lưu không hợp lệ: ${err.message}`, 'error'); }
         };
         reader.readAsText(file); e.target.value = '';
       };
@@ -1419,6 +1468,7 @@
         return (
           <>
             <LoginScreen students={students} teacherPassword={teacherPassword} onLogin={handleLogin} showToast={showToast} />
+            {isLoadingCloud && <div className="fixed bottom-5 left-5 z-50 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow">Đang kết nối dữ liệu đám mây...</div>}
             {toast && <div className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl text-white text-xs font-bold shadow-xl ${toast.type === 'error' ? 'bg-rose-600' : 'bg-tealbrand-600'}`}>{toast.msg}</div>}
           </>
         );
@@ -1446,14 +1496,18 @@
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-primary-600 to-tealbrand-500 text-white font-extrabold flex items-center justify-center shadow">∑</div>
                 <div>
-                  <div className="font-extrabold text-slate-900 text-sm leading-tight">MATH HUB</div>
+                  <div className="font-extrabold text-slate-900 text-sm leading-tight">MATH HUB 2</div>
                   <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
                     <span>{user.role === 'teacher' ? TEACHER_INFO.name : `${user.name} • Lớp ${user.className}`}</span>
-                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${cloudReady ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{cloudReady ? '🟢 Đã đồng bộ đám mây' : '⚪ Lưu cục bộ'}</span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${cloudReady ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{syncStatus}</span>
+                    {lastSyncedAt && <span className="text-slate-400">• {new Date(lastSyncedAt).toLocaleTimeString('vi-VN')}</span>}
                   </div>
                 </div>
               </div>
-              <button onClick={handleLogout} className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-bold transition">Đăng xuất</button>
+              <div className="flex items-center gap-2">
+                <button onClick={() => refreshFromCloud().then(ok => showToast(ok ? 'Đã kiểm tra dữ liệu đám mây.' : 'Chưa nhận được dữ liệu mới.', ok ? 'success' : 'error'))} className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-bold">↻ Đồng bộ</button>
+                <button onClick={handleLogout} className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-bold transition">Đăng xuất</button>
+              </div>
             </div>
             <div className="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto">
               {menuItems.map(m => (
@@ -1463,12 +1517,7 @@
           </header>
 
           <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6">
-            {isLoadingCloud && (
-              <div className="mb-4 p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold flex items-center gap-2">
-                <span className="inline-block w-3 h-3 rounded-full border-2 border-blue-600 border-t-transparent animate-spin"></span>
-                Đang đồng bộ dữ liệu...
-              </div>
-            )}
+            {isLoadingCloud && <div className="mb-4 p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">Đang tải dữ liệu chung từ Supabase...</div>}
             {tab === 'dashboard' && user.role === 'teacher' && (
               <TeacherDashboard students={students} exams={exams} submissions={submissions} materials={materials} onExportBackup={handleExportBackup} onImportBackup={handleImportBackup} teacherPassword={teacherPassword} onChangePassword={(p) => { setTeacherPassword(p); persistNow({ teacherPassword: p }); showToast('Đã đổi mật khẩu Giáo viên!'); }} readBackupFn={readMasterBackup} showToast={showToast} />
             )}
@@ -1478,7 +1527,6 @@
             {tab === 'leaderboard' && <LeaderboardView submissions={submissions} />}
             {tab === 'study' && <StudyHub user={user} materials={materials} setMaterials={setMaterials} persistNow={persistNow} showToast={showToast} />}
           </main>
-
           {toast && <div className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl text-white text-xs font-bold shadow-xl ${toast.type === 'error' ? 'bg-rose-600' : 'bg-tealbrand-600'}`}>{toast.msg}</div>}
         </div>
       );
