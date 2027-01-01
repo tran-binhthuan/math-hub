@@ -40,6 +40,33 @@
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
+  <!-- Supabase JS v2 (PostgreSQL + Auth + Storage + Realtime) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>
+    // =========================================================================
+    // CẤU HÌNH KẾT NỐI SUPABASE (Thầy điền Project URL & Anon Key vào đây)
+    // Lấy tại: Supabase Dashboard -> Project Settings -> API
+    // =========================================================================
+    const SUPABASE_CONFIG = {
+      url: "YOUR_SUPABASE_URL",
+      anonKey: "YOUR_SUPABASE_ANON_KEY"
+    };
+
+    const isSupabaseConfigured =
+      SUPABASE_CONFIG.url &&
+      SUPABASE_CONFIG.anonKey &&
+      !SUPABASE_CONFIG.url.includes("YOUR_SUPABASE_URL") &&
+      !SUPABASE_CONFIG.anonKey.includes("YOUR_SUPABASE_ANON_KEY");
+
+    window.__MH_SUPABASE__ = {
+      enabled: Boolean(isSupabaseConfigured && window.supabase),
+      client: (isSupabaseConfigured && window.supabase)
+        ? window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey)
+        : null,
+      storageBucket: 'materials'
+    };
+  </script>
+
   <!-- =========================================================================
        CẤU HÌNH KẾT NỐI FIREBASE FIRESTORE (config/database)
        Thầy có thể tự điền API key của dự án Firebase riêng vào đây nếu cần.
@@ -611,6 +638,17 @@
                   📂 Khôi phục từ JSON
                   <input type="file" accept=".json" className="hidden" onChange={onImportBackup} />
                 </label>
+                {window.__MH_SUPABASE__?.enabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.__MH_MIGRATE_TO_SUPABASE__) window.__MH_MIGRATE_TO_SUPABASE__();
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow"
+                  >
+                    ☁️ Đẩy dữ liệu cũ lên Supabase
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1609,7 +1647,7 @@
     };
 
     // =========================================================================
-    // 12. GÓC HỌC TẬP (GV ĐĂNG WORD/PDF HOẶC LINK DRIVE – XEM & TẢI PDF)
+    // 12. GÓC HỌC TẬP (GV ĐĂNG WORD/PDF/LINK DRIVE – XEM TRỰC TIẾP PDF)
     // =========================================================================
     const StudyHub = ({ user, materials, setMaterials, persistNow, showToast }) => {
       const [title, setTitle] = useState('');
@@ -1620,12 +1658,39 @@
       const [externalLink, setExternalLink] = useState('');
       const [previewMat, setPreviewMat] = useState(null);
 
-      const handleFile = (e) => {
+      const handleFile = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         const isPdf = file.name.toLowerCase().endsWith('.pdf');
         setFileType(isPdf ? 'PDF' : 'WORD');
         if (!title) setTitle(file.name.replace(/\.(pdf|docx|doc)$/i, ''));
+
+        // Nếu đã cấu hình Supabase Storage -> Tải file trực tiếp lên Bucket "materials"
+        const sb = window.__MH_SUPABASE__;
+        if (sb?.enabled && sb.client) {
+          try {
+            const safeName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+            const { error: upErr } = await sb.client.storage
+              .from(sb.storageBucket)
+              .upload(safeName, file, { upsert: true });
+            if (upErr) throw upErr;
+            const { data: pub } = sb.client.storage.from(sb.storageBucket).getPublicUrl(safeName);
+            if (pub?.publicUrl) {
+              setExternalLink(pub.publicUrl);
+              setFileUrl(pub.publicUrl);
+              showToast('Đã tải file lên Supabase Storage thành công!');
+            }
+          } catch (err) {
+            showToast('Lỗi tải lên Supabase Storage: ' + (err.message || 'Kiểm tra lại Bucket/Policy'), 'error');
+          }
+          if (!isPdf && window.mammoth) {
+            file.arrayBuffer().then(buf => window.mammoth.extractRawText({ arrayBuffer: buf })).then(res => {
+              setContentText(res.value || '');
+            });
+          }
+          return;
+        }
+
         if (isPdf) {
           if (file.size > 700 * 1024) {
             showToast('File PDF hơi lớn (>700KB). Nên dán link Google Drive để đồng bộ mượt trên mọi điện thoại!', 'error');
@@ -1711,13 +1776,18 @@
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-3 border-b border-slate-100 flex items-center justify-between">
                 <span className="font-bold text-slate-900 text-xs">👁 Xem trước: {previewMat.title}</span>
-                <button onClick={() => setPreviewMat(null)} className="text-xs text-rose-600 font-bold">Đóng</button>
+                <button type="button" onClick={() => setPreviewMat(null)} className="text-xs text-rose-600 font-bold">Đóng</button>
               </div>
               {previewMat.fileUrl && previewMat.type === 'PDF' && !previewMat.isExternal ? (
                 <iframe src={previewMat.fileUrl} className="w-full h-[500px] border-0" title={previewMat.title}></iframe>
               ) : (
-                <div className="p-4 text-xs text-slate-700 whitespace-pre-line">
-                  <MathText text={previewMat.contentText || 'Tài liệu được lưu qua liên kết ngoài. Bấm Tải về / Mở PDF để xem.'} />
+                <div className="p-4 text-xs text-slate-700 space-y-2">
+                  <p>{previewMat.contentText || 'Tài liệu được lưu trữ bên ngoài.'}</p>
+                  {previewMat.fileUrl && (
+                    <a href={previewMat.fileUrl} target="_blank" rel="noopener noreferrer" className="inline-block px-3 py-1.5 rounded-lg bg-primary-600 text-white font-bold">
+                      Mở tài liệu gốc ↗
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -1729,22 +1799,22 @@
                 <div>
                   <div className="flex items-center gap-1.5 mb-1.5">
                     <span className="px-2 py-0.5 rounded-full bg-primary-50 text-primary-700 text-[10px] font-bold">{m.grade}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">{m.isExternal ? 'Link Drive/PDF' : 'Xuất PDF'}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">Xuất PDF</span>
                   </div>
                   <h3 className="font-bold text-slate-900 text-sm">{m.title}</h3>
                   <p className="text-xs text-slate-500 mt-1 line-clamp-2">{m.contentText}</p>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                   <div className="flex gap-1.5">
-                    <button onClick={() => setPreviewMat(m)} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold">
+                    <button type="button" onClick={() => setPreviewMat(m)} className="px-3 py-1.5 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold">
                       👁 Xem PDF
                     </button>
-                    <button onClick={() => handleDownloadPDF(m)} className="px-3 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold">
+                    <button type="button" onClick={() => handleDownloadPDF(m)} className="px-3.5 py-1.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-bold">
                       📥 Tải về (PDF)
                     </button>
                   </div>
                   {user.role === 'teacher' && (
-                    <button onClick={() => {
+                    <button type="button" onClick={() => {
                       const next = materials.filter(x => x.id !== m.id);
                       setMaterials(next);
                       persistNow({ materials: next });
@@ -1783,8 +1853,75 @@
         setTimeout(() => setToast(null), 3200);
       };
 
-      // Helper đồng bộ bất đồng bộ (async/await) lên Firebase Firestore
+      // Helper đồng bộ bất đồng bộ (async/await) lên Supabase PostgreSQL & Firebase Firestore
+      const syncToSupabase = async (colName, items, prevItems = []) => {
+        const sb = window.__MH_SUPABASE__;
+        if (!sb?.enabled || !sb.client) return;
+        try {
+          const client = sb.client;
+          const idKey = colName === 'students' ? 'sbd' : 'id';
+          const prevIds = new Set((prevItems || []).map(x => String(x[idKey])));
+          const nextIds = new Set((items || []).map(x => String(x[idKey])));
+
+          for (const oldId of prevIds) {
+            if (!nextIds.has(oldId)) {
+              await client.from(colName).delete().eq(idKey, oldId);
+            }
+          }
+
+          if (colName === 'students') {
+            const rows = items.map(s => ({ sbd: s.sbd, name: s.name, class_name: s.className }));
+            if (rows.length) await client.from('students').upsert(rows, { onConflict: 'sbd' });
+          } else if (colName === 'exams') {
+            const rows = items.map(ex => ({
+              id: ex.id,
+              title: ex.title,
+              duration_min: ex.durationMin || 15,
+              target_classes: ex.targetClasses || [],
+              questions: ex.questions || [],
+              created_at: ex.createdAt || new Date().toISOString()
+            }));
+            if (rows.length) await client.from('exams').upsert(rows, { onConflict: 'id' });
+          } else if (colName === 'submissions') {
+            const rows = items.map(s => ({
+              id: s.id,
+              exam_id: s.examId,
+              exam_title: s.examTitle,
+              sbd: s.sbd,
+              student_name: s.studentName,
+              class_name: s.className,
+              score: s.score,
+              correct_count: s.correctCount,
+              total: s.total,
+              duration_sec: s.durationSec,
+              answers: s.answers || {},
+              submitted_at: s.submittedAt || new Date().toISOString()
+            }));
+            if (rows.length) await client.from('submissions').upsert(rows, { onConflict: 'id' });
+          } else if (colName === 'materials') {
+            const rows = items.map(m => ({
+              id: m.id,
+              title: m.title,
+              grade: m.grade,
+              type: m.type || 'PDF',
+              content_text: m.contentText || '',
+              file_url: m.fileUrl || '',
+              is_external: Boolean(m.isExternal),
+              uploaded_at: m.uploadedAt || new Date().toISOString()
+            }));
+            if (rows.length) await client.from('materials').upsert(rows, { onConflict: 'id' });
+          }
+        } catch (err) {
+          console.error(`Lỗi đồng bộ Supabase (${colName}):`, err);
+          showToast(`Lỗi lưu ${colName} lên Supabase PostgreSQL!`, 'error');
+        }
+      };
+
       const syncCollectionToCloud = async (colName, items, prevItems = []) => {
+        if (window.__MH_SUPABASE__?.enabled) {
+          await syncToSupabase(colName, items, prevItems);
+          return;
+        }
         const cloud = window.__MH_CLOUD__;
         if (!cloud?.enabled || !cloud.user || !cloud.db) return;
         try {
@@ -1793,13 +1930,11 @@
           const prevIds = new Set((prevItems || []).map(x => String(x[idKey])));
           const nextIds = new Set((items || []).map(x => String(x[idKey])));
 
-          // Xóa các bản ghi đã bị xóa
           for (const oldId of prevIds) {
             if (!nextIds.has(oldId)) {
               await cloud.deleteDoc(cloud.doc(cloud.db, ...colPath, oldId));
             }
           }
-          // Thêm / cập nhật các bản ghi
           for (const item of items) {
             const docId = String(item[idKey]);
             await cloud.setDoc(cloud.doc(cloud.db, ...colPath, docId), item);
@@ -1827,20 +1962,23 @@
           const storageKey = STORAGE_KEYS[k] || ('mh_' + k);
           try { localStorage.setItem(storageKey, JSON.stringify(v)); } catch (e) {}
         });
-        console.log('[MATH HUB][SAVE] Saved to localStorage:', {
-          students: snapshot.students.length,
-          exams: snapshot.exams.length,
-          submissions: snapshot.submissions.length,
-          materials: snapshot.materials.length
-        });
         writeMasterBackup(snapshot);
 
-        // Nếu override có trường cụ thể thì đẩy async lên Firestore ngay
         if (override.students) await syncCollectionToCloud('students', override.students, students);
         if (override.exams) await syncCollectionToCloud('exams', override.exams, exams);
         if (override.submissions) await syncCollectionToCloud('submissions', override.submissions, submissions);
         if (override.materials) await syncCollectionToCloud('materials', override.materials, materials);
-        if (override.teacherPassword && window.__MH_CLOUD__?.enabled && window.__MH_CLOUD__.user) {
+        if (override.teacherPassword && window.__MH_SUPABASE__?.enabled && window.__MH_SUPABASE__.client) {
+          try {
+            await window.__MH_SUPABASE__.client.from('app_settings').upsert({
+              key: 'teacher_password',
+              value: { teacherPassword: override.teacherPassword },
+              updated_at: new Date().toISOString()
+            }, { onConflict: 'key' });
+          } catch (err) {
+            showToast('Lỗi cập nhật mật khẩu lên Supabase!', 'error');
+          }
+        } else if (override.teacherPassword && window.__MH_CLOUD__?.enabled && window.__MH_CLOUD__.user) {
           try {
             const c = window.__MH_CLOUD__;
             await c.setDoc(c.doc(c.db, 'artifacts', c.appId, 'public', 'data', 'settings', 'auth'), {
@@ -1852,10 +1990,83 @@
         }
       };
 
-      // Tự động đọc dữ liệu từ Firestore (realtime onSnapshot) hoặc IndexedDB dự phòng khi khởi chạy
+      // Tự động đọc dữ liệu từ Supabase PostgreSQL (ưu tiên) / Firestore / IndexedDB khi khởi chạy
       useEffect(() => {
         let mounted = true;
         const unsubs = [];
+        let sbChannel = null;
+
+        const fetchAllFromSupabase = async () => {
+          const sb = window.__MH_SUPABASE__;
+          if (!sb?.enabled || !sb.client) return false;
+          try {
+            const c = sb.client;
+            const [stRes, exRes, subRes, matRes, setRes] = await Promise.all([
+              c.from('students').select('*'),
+              c.from('exams').select('*').order('created_at', { ascending: false }),
+              c.from('submissions').select('*').order('submitted_at', { ascending: false }),
+              c.from('materials').select('*').order('uploaded_at', { ascending: false }),
+              c.from('app_settings').select('*').eq('key', 'teacher_password').maybeSingle()
+            ]);
+
+            if (!mounted) return true;
+            if (Array.isArray(stRes.data) && stRes.data.length > 0) {
+              setStudents(stRes.data.map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
+            }
+            if (Array.isArray(exRes.data) && exRes.data.length > 0) {
+              setExams(exRes.data.map(r => ({
+                id: r.id, title: r.title, durationMin: r.duration_min,
+                targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at
+              })));
+            }
+            if (Array.isArray(subRes.data) && subRes.data.length > 0) {
+              setSubmissions(subRes.data.map(r => ({
+                id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd,
+                studentName: r.student_name, className: r.class_name, score: Number(r.score),
+                correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec,
+                answers: r.answers || {}, submittedAt: r.submitted_at
+              })));
+            }
+            if (Array.isArray(matRes.data) && matRes.data.length > 0) {
+              setMaterials(matRes.data.map(r => ({
+                id: r.id, title: r.title, grade: r.grade, type: r.type,
+                contentText: r.content_text, fileUrl: r.file_url,
+                isExternal: r.is_external, uploadedAt: r.uploaded_at
+              })));
+            }
+            if (setRes?.data?.value?.teacherPassword) {
+              setTeacherPassword(setRes.data.value.teacherPassword);
+            }
+            setCloudReady(true);
+            return true;
+          } catch (err) {
+            console.error('Lỗi tải dữ liệu từ Supabase:', err);
+            showToast('Không thể kết nối Supabase PostgreSQL. Đang dùng bản lưu cục bộ.', 'error');
+            return false;
+          }
+        };
+
+        // Hàm đẩy toàn bộ dữ liệu cũ hiện có lên Supabase khi thầy bấm nút di chuyển
+        window.__MH_MIGRATE_TO_SUPABASE__ = async () => {
+          try {
+            showToast('Đang đẩy toàn bộ dữ liệu hiện tại lên Supabase...');
+            await Promise.all([
+              syncToSupabase('students', students, []),
+              syncToSupabase('exams', exams, []),
+              syncToSupabase('submissions', submissions, []),
+              syncToSupabase('materials', materials, []),
+              window.__MH_SUPABASE__.client.from('app_settings').upsert({
+                key: 'teacher_password',
+                value: { teacherPassword },
+                updated_at: new Date().toISOString()
+              }, { onConflict: 'key' })
+            ]);
+            showToast('Đã chuyển toàn bộ dữ liệu lên Supabase PostgreSQL thành công!');
+          } catch (err) {
+            showToast('Lỗi đẩy dữ liệu lên Supabase!', 'error');
+          }
+        };
+
         (async () => {
           const idbData = await idbGet(MASTER_KEY);
           if (mounted && idbData && typeof idbData === 'object') {
@@ -1868,7 +2079,19 @@
             }
           }
 
-          if (window.__MH_CLOUD__?.initPromise) {
+          if (window.__MH_SUPABASE__?.enabled) {
+            const ok = await fetchAllFromSupabase();
+            if (ok && mounted) {
+              sbChannel = window.__MH_SUPABASE__.client
+                .channel('mh-realtime')
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, fetchAllFromSupabase)
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'exams' }, fetchAllFromSupabase)
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, fetchAllFromSupabase)
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'materials' }, fetchAllFromSupabase)
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, fetchAllFromSupabase)
+                .subscribe();
+            }
+          } else if (window.__MH_CLOUD__?.initPromise) {
             await window.__MH_CLOUD__.initPromise;
             const c = window.__MH_CLOUD__;
             if (mounted && c.enabled && c.user && c.db) {
@@ -1914,6 +2137,9 @@
         return () => {
           mounted = false;
           unsubs.forEach(u => { try { u(); } catch (e) {} });
+          if (sbChannel && window.__MH_SUPABASE__?.client) {
+            try { window.__MH_SUPABASE__.client.removeChannel(sbChannel); } catch (e) {}
+          }
         };
       }, []);
 
