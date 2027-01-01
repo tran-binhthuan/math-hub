@@ -1298,7 +1298,7 @@
           if (setRes.error) errors.push('app_settings: ' + setRes.error.message);
           else if (setRes.data?.value?.teacherPassword) setTeacherPassword(setRes.data.value.teacherPassword);
           if (errors.length) console.error('[MATH HUB] Một số bảng chưa đồng bộ:', errors);
-          const coreOk = [stRes, exRes, subRes, matRes].some(r => !r.error);
+          const coreOk = [stRes, exRes, subRes, matRes].every(r => !r.error);
           if (coreOk) setCloudReady(true);
           if (errors.length === 5) showToast('Không đọc được dữ liệu Supabase. Kiểm tra quyền RLS và cấu trúc bảng.', 'error');
           return coreOk;
@@ -1306,16 +1306,25 @@
 
         window.__MH_MIGRATE_TO_SUPABASE__ = async () => {
           try {
-            showToast('Đang đẩy toàn bộ dữ liệu hiện tại lên Supabase...');
-            await Promise.all([
-              syncToSupabase('students', students, []),
-              syncToSupabase('exams', exams, []),
-              syncToSupabase('submissions', submissions, []),
-              syncToSupabase('materials', materials, []),
-              window.__MH_SUPABASE__.client.from('app_settings').upsert({ key: 'teacher_password', value: { teacherPassword }, updated_at: new Date().toISOString() }, { onConflict: 'key' })
-            ]);
-            showToast('Đã chuyển toàn bộ dữ liệu lên Supabase PostgreSQL thành công!');
-          } catch (err) { showToast('Lỗi đẩy dữ liệu lên Supabase!', 'error'); }
+            const sb = window.__MH_SUPABASE__;
+            if (!sb?.enabled || !sb.client) throw new Error('Supabase chưa kết nối.');
+            showToast('Đang đẩy dữ liệu hiện tại lên Supabase...');
+            // Ghi tuần tự để lỗi được xác định đúng bảng và không báo thành công giả.
+            await syncToSupabase('students', students, []);
+            await syncToSupabase('exams', exams, []);
+            await syncToSupabase('submissions', submissions, []);
+            await syncToSupabase('materials', materials, []);
+            const settingsResult = await sb.client.from('app_settings').upsert(
+              { key: 'teacher_password', value: { teacherPassword }, updated_at: new Date().toISOString() },
+              { onConflict: 'key' }
+            );
+            if (settingsResult.error) throw new Error('app_settings: ' + settingsResult.error.message);
+            showToast('Đã đẩy dữ liệu lên Supabase thành công. Hãy tải lại Math Hub trên điện thoại.');
+            await fetchAllFromSupabase();
+          } catch (err) {
+            console.error('[MATH HUB] Lỗi chuyển dữ liệu lên Supabase:', err);
+            showToast('Không đẩy được dữ liệu: ' + (err?.message || String(err)), 'error');
+          }
         };
 
         (async () => {
