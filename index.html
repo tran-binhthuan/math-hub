@@ -1205,27 +1205,35 @@
 
       const syncToSupabase = async (colName, items, prevItems = []) => {
         const sb = window.__MH_SUPABASE__;
-        if (!sb?.enabled || !sb.client) return;
-        try {
-          const client = sb.client;
-          const idKey = colName === 'students' ? 'sbd' : 'id';
-          const prevIds = new Set((prevItems || []).map(x => String(x[idKey])));
-          const nextIds = new Set((items || []).map(x => String(x[idKey])));
-          for (const oldId of prevIds) { if (!nextIds.has(oldId)) await client.from(colName).delete().eq(idKey, oldId); }
-          if (colName === 'students') {
-            const rows = items.map(s => ({ sbd: s.sbd, name: s.name, class_name: s.className }));
-            if (rows.length) await client.from('students').upsert(rows, { onConflict: 'sbd' });
-          } else if (colName === 'exams') {
-            const rows = items.map(ex => ({ id: ex.id, title: ex.title, duration_min: ex.durationMin || 15, target_classes: ex.targetClasses || [], questions: ex.questions || [], created_at: ex.createdAt || new Date().toISOString() }));
-            if (rows.length) await client.from('exams').upsert(rows, { onConflict: 'id' });
-          } else if (colName === 'submissions') {
-            const rows = items.map(s => ({ id: s.id, exam_id: s.examId, exam_title: s.examTitle, sbd: s.sbd, student_name: s.studentName, class_name: s.className, score: s.score, correct_count: s.correctCount, total: s.total, duration_sec: s.durationSec, answers: s.answers || {}, submitted_at: s.submittedAt || new Date().toISOString() }));
-            if (rows.length) await client.from('submissions').upsert(rows, { onConflict: 'id' });
-          } else if (colName === 'materials') {
-            const rows = items.map(m => ({ id: m.id, title: m.title, grade: m.grade, type: m.type || 'PDF', content_text: m.contentText || '', file_url: m.fileUrl || '', is_external: Boolean(m.isExternal), uploaded_at: m.uploadedAt || new Date().toISOString() }));
-            if (rows.length) await client.from('materials').upsert(rows, { onConflict: 'id' });
+        if (!sb?.enabled || !sb.client) throw new Error('Supabase chưa được cấu hình hoặc chưa tải được thư viện.');
+        const client = sb.client;
+        const safeItems = Array.isArray(items) ? items : [];
+        const idKey = colName === 'students' ? 'sbd' : 'id';
+        const prevIds = new Set((Array.isArray(prevItems) ? prevItems : []).map(x => String(x?.[idKey])));
+        const nextIds = new Set(safeItems.map(x => String(x?.[idKey])));
+        for (const oldId of prevIds) {
+          if (oldId !== 'undefined' && !nextIds.has(oldId)) {
+            const del = await client.from(colName).delete().eq(idKey, oldId);
+            if (del.error) throw del.error;
           }
-        } catch (err) { showToast(`Lỗi lưu ${colName} lên Supabase!`, 'error'); }
+        }
+        let rows = [];
+        if (colName === 'students') {
+          rows = safeItems.map(s => ({ sbd: s.sbd, name: s.name, class_name: s.className }));
+        } else if (colName === 'exams') {
+          rows = safeItems.map(ex => ({ id: ex.id, title: ex.title, duration_min: ex.durationMin || 15, target_classes: ex.targetClasses || [], questions: ex.questions || [], created_at: ex.createdAt || new Date().toISOString() }));
+        } else if (colName === 'submissions') {
+          rows = safeItems.map(s => ({ id: s.id, exam_id: s.examId, exam_title: s.examTitle, sbd: s.sbd, student_name: s.studentName, class_name: s.className, score: s.score, correct_count: s.correctCount, total: s.total, duration_sec: s.durationSec, answers: s.answers || {}, submitted_at: s.submittedAt || new Date().toISOString() }));
+        } else if (colName === 'materials') {
+          rows = safeItems.map(m => ({ id: m.id, title: m.title, grade: m.grade, type: m.type || 'PDF', content_text: m.contentText || '', file_url: m.fileUrl || '', is_external: Boolean(m.isExternal), uploaded_at: m.uploadedAt || new Date().toISOString() }));
+        } else {
+          throw new Error(`Bảng không được hỗ trợ: ${colName}`);
+        }
+        if (rows.length) {
+          const result = await client.from(colName).upsert(rows, { onConflict: idKey });
+          if (result.error) throw result.error;
+        }
+        return true;
       };
 
       const persistNow = async (override = {}) => {
@@ -1241,14 +1249,21 @@
           try { localStorage.setItem(STORAGE_KEYS[k] || ('mh_' + k), JSON.stringify(v)); } catch (e) {}
         });
         writeMasterBackup(snapshot);
-        if (override.students) await syncToSupabase('students', override.students, students);
-        if (override.exams) await syncToSupabase('exams', override.exams, exams);
-        if (override.submissions) await syncToSupabase('submissions', override.submissions, submissions);
-        if (override.materials) await syncToSupabase('materials', override.materials, materials);
-        if (override.teacherPassword && window.__MH_SUPABASE__?.enabled && window.__MH_SUPABASE__.client) {
-          try {
-            await window.__MH_SUPABASE__.client.from('app_settings').upsert({ key: 'teacher_password', value: { teacherPassword: override.teacherPassword }, updated_at: new Date().toISOString() }, { onConflict: 'key' });
-          } catch (err) {}
+        try {
+          if (Object.prototype.hasOwnProperty.call(override, 'students')) await syncToSupabase('students', override.students, students);
+          if (Object.prototype.hasOwnProperty.call(override, 'exams')) await syncToSupabase('exams', override.exams, exams);
+          if (Object.prototype.hasOwnProperty.call(override, 'submissions')) await syncToSupabase('submissions', override.submissions, submissions);
+          if (Object.prototype.hasOwnProperty.call(override, 'materials')) await syncToSupabase('materials', override.materials, materials);
+          if (Object.prototype.hasOwnProperty.call(override, 'teacherPassword') && window.__MH_SUPABASE__?.enabled && window.__MH_SUPABASE__.client) {
+            const result = await window.__MH_SUPABASE__.client.from('app_settings').upsert(
+              { key: 'teacher_password', value: { teacherPassword: override.teacherPassword }, updated_at: new Date().toISOString() },
+              { onConflict: 'key' }
+            );
+            if (result.error) throw result.error;
+          }
+        } catch (err) {
+          console.error('[MATH HUB] Lỗi đồng bộ Supabase:', err);
+          showToast(`Không đồng bộ được dữ liệu lên Supabase: ${err.message || err}`, 'error');
         }
       };
 
@@ -1267,15 +1282,24 @@
               c.from('materials').select('*').order('uploaded_at', { ascending: false }),
               c.from('app_settings').select('*').eq('key', 'teacher_password').maybeSingle()
             ]);
+            const queryResults = [stRes, exRes, subRes, matRes, setRes];
+            const failed = queryResults.find(r => r?.error);
+            if (failed?.error) throw failed.error;
             if (!mounted) return true;
-            if (Array.isArray(stRes.data) && stRes.data.length > 0) setStudents(stRes.data.map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
-            if (Array.isArray(exRes.data) && exRes.data.length > 0) setExams(exRes.data.map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })));
-            if (Array.isArray(subRes.data) && subRes.data.length > 0) setSubmissions(subRes.data.map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })));
-            if (Array.isArray(matRes.data) && matRes.data.length > 0) setMaterials(matRes.data.map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })));
+            // Supabase là nguồn dữ liệu dùng chung: mảng rỗng cũng phải được áp dụng
+            // để thiết bị khác nhận được thao tác xóa hết dữ liệu.
+            setStudents((stRes.data || []).map(r => ({ sbd: r.sbd, name: r.name, className: r.class_name })));
+            setExams((exRes.data || []).map(r => ({ id: r.id, title: r.title, durationMin: r.duration_min, targetClasses: r.target_classes || [], questions: r.questions || [], createdAt: r.created_at })));
+            setSubmissions((subRes.data || []).map(r => ({ id: r.id, examId: r.exam_id, examTitle: r.exam_title, sbd: r.sbd, studentName: r.student_name, className: r.class_name, score: Number(r.score), correctCount: r.correct_count, total: r.total, durationSec: r.duration_sec, answers: r.answers || {}, submittedAt: r.submitted_at })));
+            setMaterials((matRes.data || []).map(r => ({ id: r.id, title: r.title, grade: r.grade, type: r.type, contentText: r.content_text, fileUrl: r.file_url, isExternal: r.is_external, uploadedAt: r.uploaded_at })));
             if (setRes?.data?.value?.teacherPassword) setTeacherPassword(setRes.data.value.teacherPassword);
             setCloudReady(true);
             return true;
-          } catch (err) { return false; }
+          } catch (err) {
+            console.error('[MATH HUB] Không đọc được dữ liệu Supabase:', err);
+            showToast(`Lỗi tải dữ liệu Supabase: ${err.message || err}`, 'error');
+            return false;
+          }
         };
 
         window.__MH_MIGRATE_TO_SUPABASE__ = async () => {
@@ -1310,7 +1334,12 @@
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, fetchAllFromSupabase)
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'materials' }, fetchAllFromSupabase)
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, fetchAllFromSupabase)
-                .subscribe();
+                .subscribe((status, err) => {
+                  console.log('[MATH HUB] Supabase Realtime:', status, err || '');
+                  if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                    showToast('Kết nối đồng bộ Realtime bị gián đoạn. Website sẽ thử tải lại khi kết nối hoạt động.', 'error');
+                  }
+                });
             }
           }
           hydratedRef.current = true;
